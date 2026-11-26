@@ -51,6 +51,8 @@ async def test_scanned_pdf_is_ocrd_once_and_categorized_locally(scanned_pdf, mon
     ocr_calls = [c for c in calls if c['purpose_slug'] == pdf_ocr.LLM_LOCAL_PURPOSE_PDF_OCR]
     assert len(ocr_calls) == 2  # one per page
     assert all(c['model'] == pdf_ocr.MODEL_NAME_LOCAL_OCR for c in calls)
+    # OCR and categorization ask the one model for one window, so it is not reloaded between them
+    assert {c['num_ctx'] for c in calls} == {pdf_ocr.PDF_OCR_NUM_CTX}
 
     # The transcription is cached per content: the renamed file is read from it, with no model call.
     calls.clear()

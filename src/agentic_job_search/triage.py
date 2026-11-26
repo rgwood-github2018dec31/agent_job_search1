@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 import jsonschema
+from utils_tools_n_agents_common.local_llm_context import context_window_tokens
 from utils_tools_n_agents_common.mcp_client import call_mcp_tool, unwrap_exception
 from utils_tools_n_agents_common.models import OLLAMA_MODEL_NAME_TRIAGE
 
@@ -31,7 +32,9 @@ from agentic_job_search.config import (
     LLM_MCP_CALL_TIMEOUT_SECONDS,
     LLM_MCP_SINGLE_TURN_TIMEOUT_SECONDS,
     LLM_OPENROUTER_MCP_URL,
+    LOCAL_LLM_NUM_CTX_MINIMUM,
     LOCAL_LLM_TEMPERATURE,
+    LOCAL_LLM_UNCAPPED_ANSWER_TOKENS,
     LOG_SNIPPET_MAX_CHARS,
     MODEL_NAME_RATING_TEXT_REPLY,
     MODEL_NAME_SINGLE_TURN,
@@ -499,15 +502,23 @@ async def _generate_local(
     and is sent with LLM_LOCAL_SERVICE_NAME so the server's call log can trace a model loading in
     Ollama back to this program and this call site.
 
+    The context window (`num_ctx`, required by the server) holds system + prompt, the answer
+    (max_tokens, else LOCAL_LLM_UNCAPPED_ANSWER_TOKENS) and a margin, and is at least
+    LOCAL_LLM_NUM_CTX_MINIMUM so every call of one model shares a window. A prompt no local window
+    holds raises ContextWindowTooLargeError (a ValueError) before anything is sent. A reply whose
+    prompt filled the window carries the server's 'notices', logged here as a WARNING.
+
     Raises LocalModelMissingError - naming the installed models - when the tag is gone, so a
     misconfiguration is distinguishable from the server being down. Every other failure is
     re-raised untouched: a down server must keep reading as a down server.
     """
+    answer_tokens = LOCAL_LLM_UNCAPPED_ANSWER_TOKENS if max_tokens is None else max_tokens
+    num_ctx = context_window_tokens(len(system) + len(prompt), answer_tokens, minimum_tokens=LOCAL_LLM_NUM_CTX_MINIMUM)
     try:
         args = {
             'prompt': prompt, 'system': system, 'model': model,
             'temperature': LOCAL_LLM_TEMPERATURE if temperature is None else temperature,
-            'service_name': LLM_LOCAL_SERVICE_NAME, 'purpose_slug': purpose_slug,
+            'num_ctx': num_ctx, 'service_name': LLM_LOCAL_SERVICE_NAME, 'purpose_slug': purpose_slug,
         }
         if max_tokens is not None:
             args['max_tokens'] = max_tokens
@@ -528,7 +539,9 @@ async def _generate_local(
         raise RuntimeError(f'Local generate ({model}) reported an error: {quote_for_error(raw, "local generate error reply")!r}')
     done_reason = data.get('done_reason')
     meta = (f'model={data.get("model") or model} done={data.get("done")} done_reason={done_reason} '
-            f'tokens={data.get("prompt_eval_count")}/{data.get("eval_count")}')
+            f'tokens={data.get("prompt_eval_count")}/{data.get("eval_count")} num_ctx={num_ctx}')
+    for notice in data.get('notices') or ():
+        logger.warning(f'Local generate ({purpose_slug}): {notice} — {meta}')
     if done_reason == 'length':
         raise TruncatedResponseError(
             f'Local LLM response truncated (done_reason=length): max_tokens={max_tokens}, '

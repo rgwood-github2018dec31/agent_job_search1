@@ -22,6 +22,7 @@ import logging
 from pathlib import Path
 
 import pypdfium2
+from utils_tools_n_agents_common.local_llm_context import context_window_tokens
 from utils_tools_n_agents_common.mcp_client import call_mcp_tool
 
 from agentic_job_search import cache_io, evidence
@@ -32,8 +33,10 @@ from agentic_job_search.config import (
     LLM_LOCAL_SERVICE_NAME,
     LLM_MCP_CALL_TIMEOUT_SECONDS,
     MODEL_NAME_LOCAL_OCR,
+    PDF_CATEGORIZE_ANSWER_TOKENS,
     PDF_MIN_TEXT_CHARS,
     PDF_OCR_MAX_PAGES,
+    PDF_OCR_NUM_CTX,
     PDF_OCR_RENDER_SCALE,
     PDF_OCR_TEMPERATURE,
 )
@@ -110,16 +113,17 @@ def _chat_content(raw: str, what: str) -> str:
     return content
 
 
-async def _chat(messages: list[dict], purpose_slug: str, what: str, **extra) -> str:
+async def _chat(messages: list[dict], purpose_slug: str, what: str, *, num_ctx: int, **extra) -> str:
     args = {
         'model': MODEL_NAME_LOCAL_OCR, 'messages': messages, 'temperature': PDF_OCR_TEMPERATURE,
-        'think': False, 'service_name': LLM_LOCAL_SERVICE_NAME, 'purpose_slug': purpose_slug, **extra,
+        'think': False, 'num_ctx': num_ctx, 'service_name': LLM_LOCAL_SERVICE_NAME, 'purpose_slug': purpose_slug,
+        **extra,
     }
     try:
         raw = await call_mcp_tool(LLM_LOCAL_MCP_URL, 'chat', args, timeout_seconds=LLM_MCP_CALL_TIMEOUT_SECONDS)
     except Exception as ex:
-        raise RuntimeError(f'{what}: local chat at {LLM_LOCAL_MCP_URL} failed (model={MODEL_NAME_LOCAL_OCR}): '
-                           f'{type(ex).__name__}: {ex}') from ex
+        raise RuntimeError(f'{what}: local chat at {LLM_LOCAL_MCP_URL} failed (model={MODEL_NAME_LOCAL_OCR}, '
+                           f'num_ctx={num_ctx}): {type(ex).__name__}: {ex}') from ex
     return _chat_content(raw, what)
 
 
@@ -140,7 +144,7 @@ async def ocr_pdf_pages(pdf: Path) -> list[str]:
     for number, image in enumerate(images, start=1):
         what = f'PDF OCR of {pdf.name} page {number}/{page_count}'
         pages.append((await _chat([{'role': 'user', 'content': OCR_PROMPT, 'images': [image]}],
-                                  LLM_LOCAL_PURPOSE_PDF_OCR, what)).strip())
+                                  LLM_LOCAL_PURPOSE_PDF_OCR, what, num_ctx=PDF_OCR_NUM_CTX)).strip())
     cache = cache_io.load(PDF_OCR_CACHE_PATH, 'PDF OCR cache')
     cache[file_hash_sha256(pdf)] = {'file': pdf.name, 'model': MODEL_NAME_LOCAL_OCR,
                                     'pages_total': page_count, 'pages': pages}
@@ -153,9 +157,13 @@ async def ocr_pdf_pages(pdf: Path) -> list[str]:
 async def categorize_locally(text: str, filename: str) -> str | None:
     '''A category for OCR'd text, from the local model only. None when its quote is not in the text.'''
     what = f'local PDF categorization of {filename}'
+    user_content = f'Filename: {filename}\n\nContent:\n{text}'
+    # at least the OCR window: the same model, so the two calls share one window
+    num_ctx = context_window_tokens(len(CATEGORIZE_SYSTEM) + len(user_content), PDF_CATEGORIZE_ANSWER_TOKENS,
+                                    minimum_tokens=PDF_OCR_NUM_CTX)
     content = await _chat([{'role': 'system', 'content': CATEGORIZE_SYSTEM},
-                           {'role': 'user', 'content': f'Filename: {filename}\n\nContent:\n{text}'}],
-                          LLM_LOCAL_PURPOSE_PDF_CATEGORIZE, what, output_format=CATEGORIZE_SCHEMA)
+                           {'role': 'user', 'content': user_content}],
+                          LLM_LOCAL_PURPOSE_PDF_CATEGORIZE, what, num_ctx=num_ctx, output_format=CATEGORIZE_SCHEMA)
     try:
         answer = json.loads(content)
     except ValueError as ex:

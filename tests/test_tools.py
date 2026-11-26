@@ -2717,6 +2717,46 @@ async def test_generate_local_sends_caller_identity_to_the_server(monkeypatch):
     assert seen['purpose_slug'] == config.LLM_LOCAL_PURPOSE_TRIAGE
 
 
+async def test_generate_local_asks_for_one_shared_window_and_more_only_for_an_outsized_prompt(monkeypatch):
+    '''tools_llm_local requires num_ctx: every ordinary call asks for LOCAL_LLM_NUM_CTX_MINIMUM, so a model
+    is not reloaded between call sites, and a prompt that window cannot hold asks for a bigger one.'''
+    seen = []
+
+    async def fake_call(url, tool_name, args, timeout_seconds=None):
+        seen.append(args['num_ctx'])
+        return json.dumps({'response': 'ok'})
+
+    monkeypatch.setattr(triage, 'call_mcp_tool', fake_call)
+    await triage.generate_local('hi', purpose_slug=config.LLM_LOCAL_PURPOSE_TRIAGE)
+    await triage.generate_local('x' * config.LOCAL_LLM_NUM_CTX_MINIMUM * 3, purpose_slug=config.LLM_LOCAL_PURPOSE_TRIAGE)
+    # a long answer budget counts too
+    await triage.generate_local('hi', max_tokens=config.LOCAL_LLM_NUM_CTX_MINIMUM, purpose_slug=config.LLM_LOCAL_PURPOSE_RATING)
+    assert seen[0] == config.LOCAL_LLM_NUM_CTX_MINIMUM
+    assert seen[1] > config.LOCAL_LLM_NUM_CTX_MINIMUM
+    assert seen[2] > config.LOCAL_LLM_NUM_CTX_MINIMUM
+
+
+async def test_generate_local_refuses_a_prompt_no_local_window_holds(monkeypatch):
+    from utils_tools_n_agents_common.local_llm_context import CONTEXT_WINDOW_SIZES, ContextWindowTooLargeError
+
+    async def fake_call(url, tool_name, args, timeout_seconds=None):
+        raise AssertionError('a prompt that cannot fit must never be sent')
+
+    monkeypatch.setattr(triage, 'call_mcp_tool', fake_call)
+    with pytest.raises(ContextWindowTooLargeError, match='more than the largest local window'):
+        await triage.generate_local('x' * CONTEXT_WINDOW_SIZES[-1] * 4, purpose_slug=config.LLM_LOCAL_PURPOSE_REFERENCE_SUMMARY)
+
+
+async def test_generate_local_logs_the_servers_full_window_notice(monkeypatch, caplog):
+    async def fake_call(url, tool_name, args, timeout_seconds=None):
+        return json.dumps({'response': 'ok', 'notices': ['context window probably too small: num_ctx=16384']})
+
+    monkeypatch.setattr(triage, 'call_mcp_tool', fake_call)
+    with caplog.at_level(logging.WARNING, logger=triage.logger.name):
+        assert await triage.generate_local('hi', purpose_slug=config.LLM_LOCAL_PURPOSE_TRIAGE) == 'ok'
+    assert any('context window probably too small' in r.getMessage() for r in caplog.records)
+
+
 async def test_each_local_call_site_passes_its_own_purpose(monkeypatch):
     purposes = []
 

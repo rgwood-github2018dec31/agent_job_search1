@@ -53,12 +53,18 @@ sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 sys.path.insert(0, str(Path(__file__).parent))
 
 from agentic_job_search import evidence
-from agentic_job_search.config import LLM_LOCAL_MCP_URL, LLM_LOCAL_SERVICE_NAME, OPENROUTER_MODEL_NAME_DEEPSEEK_V41_FLASH
+from agentic_job_search.config import (
+    LLM_LOCAL_MCP_URL,
+    LLM_LOCAL_SERVICE_NAME,
+    LOCAL_LLM_NUM_CTX_MINIMUM,
+    OPENROUTER_MODEL_NAME_DEEPSEEK_V41_FLASH,
+)
 from agentic_job_search.gate_fields import NOT_KNOWN, SYSTEM, output_schema, question
 from agentic_job_search.gate_fields import header_facts as gate_header_facts
 from agentic_job_search.linkedin_page import header_card
 from agentic_job_search.triage import chat_openrouter, extract_json_object
 from replay_evidence import RUN_DIR, inputs_from_html, pinned
+from utils_tools_n_agents_common.local_llm_context import context_window_tokens
 from utils_tools_n_agents_common.mcp_client import call_mcp_tool
 
 logger = logging.getLogger('local_field_probe')
@@ -96,10 +102,15 @@ def header_facts(path: Path) -> str:
     return gate_header_facts(header.location, header.workplace)
 
 
+def local_num_ctx(prompt: str) -> int:
+    '''The context window of a local probe call: the pipeline's own minimum, so a model it shares is not reloaded.'''
+    return context_window_tokens(len(SYSTEM) + len(prompt), LOCAL_MAX_TOKENS, minimum_tokens=LOCAL_LLM_NUM_CTX_MINIMUM)
+
+
 async def reply_local(model: str, prompt: str, field: str) -> tuple[dict, dict]:
     args = {'model': model, 'system': SYSTEM, 'prompt': prompt, 'temperature': PROBE_TEMPERATURE,
             'think': False, 'max_tokens': LOCAL_MAX_TOKENS, 'output_format': output_schema(field),
-            'service_name': LLM_LOCAL_SERVICE_NAME, 'purpose_slug': PROBE_PURPOSE_SLUG}
+            'num_ctx': local_num_ctx(prompt), 'service_name': LLM_LOCAL_SERVICE_NAME, 'purpose_slug': PROBE_PURPOSE_SLUG}
     raw = await call_mcp_tool(LLM_LOCAL_MCP_URL, 'generate', args, timeout_seconds=LOCAL_TIMEOUT_SECONDS)
     try:
         data = json.loads(raw)
@@ -132,8 +143,8 @@ async def relocate(model: str, markdown: str, quote: str) -> str:
               'They are not on the page word for word. If a passage of the page says the same thing, copy that passage '
               'exactly as "passage"; if no passage says it, "passage" is "".')
     args = {'model': model, 'system': SYSTEM, 'prompt': prompt, 'temperature': PROBE_TEMPERATURE, 'think': False,
-            'max_tokens': LOCAL_MAX_TOKENS, 'output_format': RELOCATE_SCHEMA, 'service_name': LLM_LOCAL_SERVICE_NAME,
-            'purpose_slug': PROBE_PURPOSE_SLUG}
+            'max_tokens': LOCAL_MAX_TOKENS, 'output_format': RELOCATE_SCHEMA, 'num_ctx': local_num_ctx(prompt),
+            'service_name': LLM_LOCAL_SERVICE_NAME, 'purpose_slug': PROBE_PURPOSE_SLUG}
     raw = await call_mcp_tool(LLM_LOCAL_MCP_URL, 'generate', args, timeout_seconds=LOCAL_TIMEOUT_SECONDS)
     try:
         passage = str(json.loads(json.loads(raw)['response'])['passage']).strip()

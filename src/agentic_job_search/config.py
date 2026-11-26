@@ -101,6 +101,16 @@ LLM_LOCAL_PURPOSE_SHADOW = 'shadow-compare'
 LLM_LOCAL_PURPOSE_PDF_OCR = 'pdf-ocr'
 LLM_LOCAL_PURPOSE_PDF_CATEGORIZE = 'pdf-categorize'
 LLM_LOCAL_PURPOSE_SCRAPER = 'linkedin-scraper'
+# Context window (num_ctx, which tools_llm_local's generate and chat require since 2026-11-26) of every
+# generate_local call: the smallest one asked for. Ollama reserves memory for the whole window at load and
+# reloads a model asked for another window, so triage, rating, shadow and the scripts ask for this one window,
+# and only a prompt it cannot hold asks for the next size up (utils_tools_n_agents_common.local_llm_context).
+# Sized from tools_llm_local's call log, 2026-10-14 to 2026-11-20: the longest triage prompt was 16,977 chars,
+# which with LOCAL_LLM_UNCAPPED_ANSWER_TOKENS fits here and not in the size below.
+LOCAL_LLM_NUM_CTX_MINIMUM = 16_384
+# Answer tokens the window keeps free when a local call sets no max_tokens (triage's JSON score, a rating, a
+# reference summary). A longer reply than this is flagged by the server's 'notices', logged by generate_local.
+LOCAL_LLM_UNCAPPED_ANSWER_TOKENS = 4096
 
 # PDF OCR (2026-11-06). A PDF whose text layer is shorter than PDF_MIN_TEXT_CHARS is a scan or a
 # photo: IMG_5568_IMG_5572.pdf had 44 chars, was sent to a paid model every run, and every run the
@@ -113,6 +123,12 @@ MODEL_NAME_LOCAL_OCR = 'qwen3.5:9b-q8_0'
 PDF_OCR_RENDER_SCALE = 2          # 144 dpi: small print stays legible to the model
 PDF_OCR_MAX_PAGES = 10
 PDF_OCR_TEMPERATURE = 0.0
+# Context window of an OCR call: one page image (a few thousand tokens at PDF_OCR_RENDER_SCALE) and its verbatim
+# transcription. Categorizing the transcribed text asks the same model for at least this window, so the two calls
+# share it and the model is not reloaded between them.
+PDF_OCR_NUM_CTX = 16_384
+# Answer tokens kept free when categorizing: a label and one quoted passage (CATEGORIZE_SCHEMA).
+PDF_CATEGORIZE_ANSWER_TOKENS = 512
 # Wall-clock cap for one LLM call (chat/generate) through the shared MCP client. Its own default
 # (30s) is sized for quick sends like Telegram, and silently applied to every LLM call when this
 # repo moved onto it: a Stage 1b scraper round resending a conversation full of 30k-char snapshots
