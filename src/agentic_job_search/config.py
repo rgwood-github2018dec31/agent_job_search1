@@ -210,6 +210,13 @@ SCRAPER_INTER_QUERY_DELAY_SECONDS = (8.0, 18.0)    # between queries (code-enfor
 # log silent — accepted 2026-10-13, since at INFO this was ~60 lines a run saying a filter was being
 # clicked; LOG_LEVEL=DEBUG restores it when a stuck query has to be diagnosed.
 SCRAPER_PROGRESS_LOG_SECONDS = 30
+# A query whose full snapshots are the same page (refs aside) this many times in a row is stuck: a
+# WARNING says so, again at each doubling. Replayed over the 2026-11-27 snapshots it fires in the
+# three "Past week" loops (16, 18 and 31 identical pages) and twice more, on runs of 5 and 6.
+SCRAPER_STUCK_SNAPSHOT_COUNT = 5
+# A local model call still unanswered after this long gets a WARNING while it waits (timeout:
+# LLM_MCP_CALL_TIMEOUT_SECONDS). Of the calls of 2026-11-25, 26 and 27, 1, 3 and 13 took longer.
+SCRAPER_LOCAL_SLOW_CALL_SECONDS = 60
 # Longest tool-argument excerpt shown on a step line.
 SCRAPER_STEP_ARG_MAX_CHARS = 60
 
@@ -423,6 +430,8 @@ MODEL_NAME_SINGLE_TURN = OPENROUTER_MODEL_NAME_DEEPSEEK_V41_FLASH
 # prompt token, measured on Stage 2 extraction 2026-10-16 (126,243 prompt / 51,981 completion).
 SINGLE_TURN_DROP_SLOWEST_SHARE = 1 / 3
 SINGLE_TURN_DROP_PRICIEST_SHARE = 1 / 3
+# Endpoints named after the chosen one on the run's `Single-turn pin` log line.
+SINGLE_TURN_LOG_RUNNERS_UP = 2
 SINGLE_TURN_COMPLETION_TOKENS_PER_PROMPT_TOKEN = 0.4
 # A single-turn call (and the short extract loop) opens with no prior conversation, so none of its
 # prompt tokens are cache reads: the ranking prices it on the prompt rate alone. Named rather than

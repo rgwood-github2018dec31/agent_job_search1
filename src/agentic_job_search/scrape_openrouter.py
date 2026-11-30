@@ -14,11 +14,12 @@ Two design rules hold this file together, both learned the hard way (see AGENTS.
    that already destroyed three real jobs.
 """
 import asyncio
+import contextlib
 import json
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -48,6 +49,7 @@ from agentic_job_search.config import (
     SCRAPER_LOCAL_CONTEXT_FULL_SHARE,
     SCRAPER_LOCAL_NUM_CTX,
     SCRAPER_LOCAL_PAGE_RESULTS_KEPT,
+    SCRAPER_LOCAL_SLOW_CALL_SECONDS,
     SCRAPER_LOCAL_TOOL_CALL_PARSE_RETRIES,
     SCRAPER_MAX_COMPLETION_TOKENS_PER_ITERATION,
     SCRAPER_MIN_BITS_PER_WEIGHT,
@@ -59,6 +61,7 @@ from agentic_job_search.config import (
     SCRAPER_PROVIDER_MAX_SWITCHES,
     SCRAPER_SNAPSHOT_RESULT_MAX_CHARS,
     SCRAPER_STEP_ARG_MAX_CHARS,
+    SCRAPER_STUCK_SNAPSHOT_COUNT,
     SCRAPER_TOOL_RESULT_MAX_CHARS,
     SCRAPER_VERBOSE_MIN_ITERATIONS,
     SCRAPER_WHAT_HAPPENED_MAX_CHARS,
@@ -74,6 +77,10 @@ from agentic_job_search.triage import provider_error
 logger = logging.getLogger(__name__)
 
 _DIGITS_RE = re.compile(r'\d+')
+# What differs between two snapshots of the same page: the refs, and which element has the focus.
+_SNAPSHOT_REF_RE = re.compile(r' \[(?:ref=[^\]]+|active)\]')
+_NOTE_TARGET_RE = re.compile(r'\(target [^)]+\)')   # the ref in note_pending_selection's line
+_YAML_BLOCK_RE = re.compile(r'```yaml\n(.*?)\n```', re.DOTALL)
 _FIND_TOOL_NAME = 'browser_find'
 _SNAPSHOT_TOOL_NAME = 'browser_snapshot'
 _SNAPSHOT_TARGET_ARG = 'target'   # narrows a snapshot to one element (a ref or a CSS selector)
@@ -678,6 +685,12 @@ def parse_evaluate_result(raw: str) -> dict | None:
     return None
 
 
+def _step_detail(args: dict) -> str:
+    '''The argument that says what a browser call acted on, for a log line.'''
+    detail = next((str(args[key]) for key in ('element', 'url', 'text', 'query', 'target') if args.get(key)), '')
+    return snippet(detail, SCRAPER_STEP_ARG_MAX_CHARS) if detail else ''
+
+
 # Verify Source Reference: exempt — the scraper model takes decisions only; every listing it harvests is read by code.
 class ScrapeSession:
     """One query's scraping run: holds the browser, the harvest, and the conversation.
@@ -708,7 +721,11 @@ class ScrapeSession:
         self.usage = {'prompt': 0, 'completion': 0, 'cached': 0}
         self.model_seconds = 0.0   # waiting on the model, apart from the browser and the pacing
         self.elided_results = 0    # page results replaced by a stub (elide_superseded_page_results)
-        self.elided_chars = 0
+        self.elided_chars = 0      # chars those stubs saved
+        self.call_seconds: list[float] = []   # each model call's wait, failed ones included
+        self._last_page = ''       # _warn_when_stuck: the newest full snapshot without its refs...
+        self._same_page_count = 0  # ...and how many times in a row it was read
+        self._last_step = 'nothing yet'
         self._started_at = time.monotonic()
         self._last_info_at = self._started_at
         # True until a full snapshot is taken and again after any page-changing browser tool:
@@ -733,6 +750,8 @@ class ScrapeSession:
         '''
         previous_tool = self._last_browser_tool
         self._last_browser_tool = name
+        if name not in _REF_PRESERVING_TOOL_NAMES:
+            self._last_step = f'{name} {_step_detail(args)}'.rstrip()
         target = args.get(_SNAPSHOT_TARGET_ARG) if name == _SNAPSHOT_TOOL_NAME else None
         if target and self._refs_stale:
             whole_page = {k: v for k, v in args.items() if k != _SNAPSHOT_TARGET_ARG}
@@ -785,6 +804,8 @@ class ScrapeSession:
             _capture_oversized_find(out, self.query)
         if name in (_SNAPSHOT_TOOL_NAME, _FIND_TOOL_NAME):
             out = self._prune_page(name, out)
+        if name == _SNAPSHOT_TOOL_NAME and not target:
+            self._warn_when_stuck(out)
         return out
 
     def _prune_page(self, name: str, out: str) -> str:
@@ -814,8 +835,7 @@ class ScrapeSession:
         '''
         if time.monotonic() - self._last_info_at < SCRAPER_PROGRESS_LOG_SECONDS:
             return
-        detail = next((str(args[key]) for key in ('element', 'url', 'text', 'query') if args.get(key)), '')
-        shown = snippet(detail, SCRAPER_STEP_ARG_MAX_CHARS) if detail else ''
+        shown = _step_detail(args)
         logger.debug(f'Stage 1b: "{self.query}" / {self.region or "?"} — {name} {shown}'.rstrip()
                      + self._progress())
         self._last_info_at = time.monotonic()
@@ -829,6 +849,17 @@ class ScrapeSession:
             return ''
         minutes, seconds = divmod(int(time.monotonic() - self._started_at), SECONDS_PER_MINUTE)
         return f' (iteration {self.iterations}, {minutes}m{seconds:02d}s into the query)'
+
+    def timing_summary(self) -> str:
+        '''The model calls' waits and the page results shortened, for the `Stage 1b cost` line.'''
+        summary = ''
+        if self.call_seconds:
+            mean = sum(self.call_seconds) / len(self.call_seconds)
+            summary = f'; model calls: mean {mean:.1f}s, slowest {max(self.call_seconds):.1f}s'
+        if self.elided_results:
+            summary += (f'; {self.elided_results} outdated page result(s) shortened, '
+                        f'{format_compact_count(self.elided_chars)} chars saved')
+        return summary
 
     async def _evaluate(self, js: str) -> dict | None:
         return parse_evaluate_result(await self._browser('browser_evaluate', {'function': js}))
@@ -941,8 +972,9 @@ class ScrapeSession:
                 'service_name': LLM_LOCAL_SERVICE_NAME, 'purpose_slug': LLM_LOCAL_PURPOSE_SCRAPER}
         for attempt in range(SCRAPER_LOCAL_TOOL_CALL_PARSE_RETRIES + 1):
             try:
-                raw = await call_mcp_tool(LLM_LOCAL_MCP_URL, 'chat', args,
-                                          timeout_seconds=LLM_MCP_CALL_TIMEOUT_SECONDS)
+                with self._warn_when_slow(estimate):
+                    raw = await call_mcp_tool(LLM_LOCAL_MCP_URL, 'chat', args,
+                                              timeout_seconds=LLM_MCP_CALL_TIMEOUT_SECONDS)
                 break
             except RuntimeError as ex:
                 if OLLAMA_TOOL_CALL_PARSE_ERROR not in str(ex) or attempt == SCRAPER_LOCAL_TOOL_CALL_PARSE_RETRIES:
@@ -965,6 +997,47 @@ class ScrapeSession:
         logger.debug(f'Stage 1b: local turn {self.iterations}: {prompt_tokens:,} prompt tokens '
                      f'({reply["usage"]["prompt_tokens_details"]["cached_tokens"]:,} reused, ~{estimate:,} estimated)')
         return json.dumps(reply)
+
+    @contextlib.contextmanager
+    def _warn_when_slow(self, estimate: int) -> Iterator[None]:
+        '''A WARNING while a local call is still unanswered after SCRAPER_LOCAL_SLOW_CALL_SECONDS,
+        and an INFO line with its duration when it ends.'''
+        what = (f'{self.model} call at turn {self.iterations} for query {self.query!r} '
+                f'(~{estimate:,} prompt tokens estimated)')
+        warned = False
+
+        def warn() -> None:
+            nonlocal warned
+            warned = True
+            logger.warning(f'Stage 1b: {what} still unanswered after {SCRAPER_LOCAL_SLOW_CALL_SECONDS}s; '
+                           f'it is given up at {LLM_MCP_CALL_TIMEOUT_SECONDS:.0f}s')
+
+        started = time.monotonic()
+        timer = asyncio.get_running_loop().call_later(SCRAPER_LOCAL_SLOW_CALL_SECONDS, warn)
+        try:
+            yield
+        finally:
+            timer.cancel()
+            if warned:
+                logger.info(f'Stage 1b: slow {what} ended after {time.monotonic() - started:.0f}s')
+
+    def _warn_when_stuck(self, page: str) -> None:
+        '''A WARNING when full snapshots keep showing the same page, at SCRAPER_STUCK_SNAPSHOT_COUNT
+        in a row and at each doubling of it.
+
+        `page` is what the model reads. A selection the page does not show (Note Pending Chip
+        Selection) was re-clicked for most of three searches on 2026-11-27 with nothing in the log.
+        '''
+        # The tree only: the sections around it count console messages and name files, which change.
+        block = _YAML_BLOCK_RE.search(page)
+        page = _NOTE_TARGET_RE.sub('', _SNAPSHOT_REF_RE.sub('', block.group(1) if block else page))
+        self._same_page_count = self._same_page_count + 1 if page == self._last_page else 1
+        self._last_page = page
+        times, rest = divmod(self._same_page_count, SCRAPER_STUCK_SNAPSHOT_COUNT)
+        if times and not rest and times & (times - 1) == 0:   # 1, 2, 4, 8, ... times the count
+            logger.warning(f'Stage 1b: "{self.query}" / {self.region or "?"} looks stuck: the last '
+                           f'{self._same_page_count} snapshots show the same page; last action: '
+                           f'{self._last_step}{self._progress()}')
 
     def _log_notices(self, notices: list[str], estimate: int) -> None:
         '''Log the server's notices (a capped or filled context window) as WARNINGs.
@@ -1015,11 +1088,12 @@ class ScrapeSession:
             if keep is not None:
                 for _, name, chars_before, chars_after in elide_superseded_page_results(messages, keep):
                     self.elided_results += 1
-                    self.elided_chars += chars_before
+                    self.elided_chars += chars_before - chars_after
                     reduction_percent = round(100 * (1 - chars_after / chars_before))
-                    # INFO, not WARNING: the window is by design (SCRAPER_*_PAGE_RESULTS_KEPT) and the
-                    # model is told in the stub; one line per elision keeps what was cut visible.
-                    logger.info(f'Stage 1b: "{self.query}" turn {self.iterations}: shortened an outdated {name} result '
+                    # DEBUG: the window is by design (SCRAPER_*_PAGE_RESULTS_KEPT) and the model is told
+                    # in the stub. At INFO it was 176 of a run's 364 lines (2026-11-27); the query's
+                    # total is on its `Stage 1b cost` line.
+                    logger.debug(f'Stage 1b: "{self.query}" turn {self.iterations}: shortened an outdated {name} result '
                                 f'in the conversation sent to {self.model}, to save context: '
                                 f'{format_compact_count(chars_before)} -> {format_compact_count(chars_after)} chars '
                                 f'(-{reduction_percent}%); page results still sent in full: {keep} (the newest)')
@@ -1028,8 +1102,11 @@ class ScrapeSession:
                 chat_args['provider'] = self.pin.tag
                 chat_args['quantization'] = self.pin.quantization
             turn_started = time.monotonic()
-            raw = await self._chat(chat_args)
-            self.model_seconds += time.monotonic() - turn_started
+            try:
+                raw = await self._chat(chat_args)
+            finally:   # a call that timed out counts: it is the slowest of its query
+                self.call_seconds.append(time.monotonic() - turn_started)
+                self.model_seconds += self.call_seconds[-1]
             data = parse_chat_reply(raw, self.query)
             if not data.get('ok') and http_status_of(str(data.get('error') or '')) in TRANSIENT_HTTP_STATUSES:
                 # A gateway hiccup is not this query failing. Without a retry one 502 discarded a

@@ -2321,7 +2321,7 @@ def _openrouter_run_pass(browser_call, tools: list[dict], stage_stats: dict, per
                 f'Stage 1b cost: "{query}" ${session.cost:.4f} over {session.iterations} iteration(s) '
                 f'(prompt={session.usage["prompt"]:,} cached={session.usage["cached"]:,} '
                 f'out={session.usage["completion"]:,}; ${per_million:.4f}/M prompt; '
-                f'served by {", ".join(sorted(session.served_by)) or "unknown"})')
+                f'served by {", ".join(sorted(session.served_by)) or "unknown"}){session.timing_summary()}')
             estimate = provider_pin.estimate_per_million if provider_pin is not None else None
             if estimate and per_million > estimate * SCRAPER_COST_ALERT_FACTOR:
                 detail = (f'${per_million:.4f}/M prompt tokens against an estimate of ${estimate:.4f}/M for '

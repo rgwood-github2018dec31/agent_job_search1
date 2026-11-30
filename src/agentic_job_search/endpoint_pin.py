@@ -31,6 +31,7 @@ from agentic_job_search.config import (
     SINGLE_TURN_COMPLETION_TOKENS_PER_PROMPT_TOKEN,
     SINGLE_TURN_DROP_PRICIEST_SHARE,
     SINGLE_TURN_DROP_SLOWEST_SHARE,
+    SINGLE_TURN_LOG_RUNNERS_UP,
     SINGLE_TURN_MIN_BITS_PER_WEIGHT,
 )
 from agentic_job_search.text_budget import snippet
@@ -127,7 +128,12 @@ async def pin_single_turn_endpoints(model: str) -> None:
     ranked = [(e['effective_price_per_million'], e) for e in ranking.get('ranked') or []]
     _pins[model] = EndpointPin(model, ranked)
     if ranked:
-        logger.info(f'Single-turn pin: {model} -> {ranked[0][1]["tag"]} ({ranking.get("report") or ""})')
+        report = str(ranking.get('report') or '')
+        named = [f'{entry["tag"]} {price_text(price)}' for price, entry in ranked[:1 + SINGLE_TURN_LOG_RUNNERS_UP]]
+        # The report's first clause counts the usable endpoints; the rest names every one of them.
+        logger.info(f'Single-turn pin: {model} -> {named[0]} (next: {", ".join(named[1:]) or "none"}; '
+                    f'{report.split(";")[0]}; full ranking at DEBUG)')
+        logger.debug(f'Single-turn pin: {model} full ranking: {report}')
     else:
         logger.warning(f'Single-turn pin: no endpoint survived for {model}, running unpinned '
                        f'({ranking.get("report") or ""})')

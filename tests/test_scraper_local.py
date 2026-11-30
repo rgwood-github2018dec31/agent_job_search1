@@ -5,6 +5,7 @@ tools_llm_local's chat. What can go wrong is the translation between the two con
 a prompt Ollama would cut from the front without saying so, and a local name quietly ending up on
 the Anthropic scraper. Each test below fails if one of those comes back.
 '''
+import asyncio
 import json
 import math
 from datetime import date
@@ -248,7 +249,7 @@ def _local_reply(tool_name: str | None, prompt_eval_count: int = 900) -> str:
 
 
 async def test_a_local_query_sends_each_old_snapshot_as_a_stub(monkeypatch, caplog):
-    caplog.set_level('INFO')
+    caplog.set_level('DEBUG')
     replies = iter([_local_reply('browser_snapshot'), _local_reply('browser_snapshot'), _local_reply(None)])
     sent = []
 
@@ -268,9 +269,82 @@ async def test_a_local_query_sends_each_old_snapshot_as_a_stub(monkeypatch, capl
     assert tool_results[0].startswith(so.ELIDED_RESULT_MARKER)
     assert tool_results[1].startswith('- Page URL: search')
     assert session.elided_results == 1 and session.usage['cached'] == 800 * 3
-    line = next(r.getMessage() for r in caplog.records if 'shortened an outdated' in r.getMessage())
+    record = next(r for r in caplog.records if 'shortened an outdated' in r.getMessage())
+    assert record.levelname == 'DEBUG'
+    line = record.getMessage()
     assert line.startswith(f'Stage 1b: "Q" turn 3: shortened an outdated browser_snapshot result in the conversation '
                            f'sent to {LOCAL_MODEL}')
+
+
+async def test_the_cost_line_gets_the_calls_waits_and_what_was_shortened(monkeypatch):
+    session = so.ScrapeSession(lambda *a: None, 'Q', model=LOCAL_MODEL)
+    assert session.timing_summary() == ''
+    session.call_seconds = [2.0, 4.0]
+    assert session.timing_summary() == '; model calls: mean 3.0s, slowest 4.0s'
+    session.elided_results, session.elided_chars = 3, 6_800
+    assert session.timing_summary().endswith('; 3 outdated page result(s) shortened, 6.8k chars saved')
+
+
+async def test_a_failed_model_call_counts_in_the_waits(monkeypatch):
+    async def fails(url, tool, args, timeout_seconds=None):
+        raise RuntimeError('timed out after 300.0s')
+
+    monkeypatch.setattr(so, 'call_mcp_tool', fails)
+    session = so.ScrapeSession(lambda *a: None, 'Q', model=LOCAL_MODEL)
+    with pytest.raises(RuntimeError, match='timed out'):
+        await session.run('sys', 'user', TOOLS)
+    assert len(session.call_seconds) == 1
+
+
+@pytest.mark.parametrize(('answer_after', 'lines'), [(0.1, 2), (0.0, 0)])
+async def test_a_slow_local_call_warns_while_it_waits(monkeypatch, caplog, answer_after, lines):
+    caplog.set_level('INFO')
+    seen_while_waiting = []
+
+    async def fake_call(url, tool, args, timeout_seconds=None):
+        await asyncio.sleep(answer_after)
+        seen_while_waiting.extend(r.levelname for r in caplog.records)
+        return _local_reply(None)
+
+    monkeypatch.setattr(so, 'call_mcp_tool', fake_call)
+    monkeypatch.setattr(so, 'SCRAPER_LOCAL_SLOW_CALL_SECONDS', 0.02)
+    session = so.ScrapeSession(lambda *a: None, 'Staff AI Engineer', model=LOCAL_MODEL)
+    await session._chat_local({'messages': [{'role': 'user', 'content': 'go'}], 'tools': TOOLS})
+    messages = [r.getMessage() for r in caplog.records if 'Staff AI Engineer' in r.getMessage()]
+    assert len(messages) == lines
+    assert seen_while_waiting == (['WARNING'] if lines else [])
+
+
+def _stuck_warnings(caplog):
+    return [r.getMessage() for r in caplog.records if 'looks stuck' in r.getMessage()]
+
+
+async def _read_pages(pages):
+    remaining = iter(pages)
+
+    async def browser(name, args):
+        return next(remaining) if name == 'browser_snapshot' else 'clicked'
+
+    session = so.ScrapeSession(browser, 'Q', model=LOCAL_MODEL)
+    for _ in pages:
+        await session._call_browser_tool('browser_click', {'element': 'Past week', 'target': 'e1'})
+        await session._call_browser_tool('browser_snapshot', {})
+
+
+async def test_the_same_page_again_and_again_warns_at_each_doubling(caplog):
+    '''Refs, focus and the console count differ on every read of one page; the note's ref does too.'''
+    count = so.SCRAPER_STUCK_SNAPSHOT_COUNT
+    pages = [f'### Page\n- Console: {i} errors\n```yaml\n- paragraph [ref=e{i}]: Past week\n- button "Reset" [ref=f{i}]\n'
+             f'- link "Show results" [ref=g{i}]\n```' for i in range(count * 4)]
+    await _read_pages(pages)
+    warnings = _stuck_warnings(caplog)
+    assert [f'last {count * n} snapshots' in w for n, w in zip((1, 2, 4), warnings, strict=True)] == [True] * 3
+    assert 'browser_click Past week' in warnings[0]
+
+
+async def test_a_page_that_changes_never_warns(caplog):
+    await _read_pages([f'- paragraph [ref=e1]: {i // (so.SCRAPER_STUCK_SNAPSHOT_COUNT - 1)}' for i in range(40)])
+    assert not _stuck_warnings(caplog)
 
 
 async def test_an_unparsable_tool_call_is_asked_again_without_changing_the_conversation(monkeypatch):
