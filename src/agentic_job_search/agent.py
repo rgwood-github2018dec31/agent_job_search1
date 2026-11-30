@@ -1549,7 +1549,9 @@ class QueryNarration:
         warning_positions, errors_logged = self._counter.positions, self._counter.errors
         warning_messages = self._counter.messages
         new_alerts = tools_module._ui_alerts[self._alerts_before:]
-        conduct = sorted({a.get('kind', '?') for a in new_alerts if a.get('kind') in NARRATION_CONDUCT_ALERT_KINDS})
+        # A resolved alert (a missing filter the model put right before the harvest) explains nothing.
+        conduct = sorted({a.get('kind', '?') for a in new_alerts
+                          if a.get('kind') in NARRATION_CONDUCT_ALERT_KINDS and not a.get('resolved')})
         query, lines, message_line = self.query, self._lines, self._line_in_message
         self.query, self._lines, self._line_in_message, self._counter = None, [], [], None
         if not lines:

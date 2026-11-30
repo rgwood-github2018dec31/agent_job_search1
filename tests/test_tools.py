@@ -12122,6 +12122,17 @@ def test_narration_of_a_clean_query_is_withheld(monkeypatch, caplog):
     assert not [h for h in agent._PACKAGE_LOGGER.handlers if isinstance(h, agent._WarningCounter)]
 
 
+@pytest.mark.parametrize(('resolved', 'written'), [(True, False), (False, True)])
+def test_narration_of_a_filter_problem_is_written_only_while_unresolved(monkeypatch, caplog, resolved, written):
+    '''report_search marks a filter alert resolved once a later report passes (2026-11-30).'''
+    monkeypatch.setattr(tools, '_ui_alerts', [])
+    with caplog.at_level(logging.DEBUG, logger='agentic_job_search.agent'):
+        _narrate_one_query(lambda: tools._ui_alerts.append({'kind': 'filters', 'resolved': resolved}))
+    levels = {r.levelno for r in caplog.records if NARRATION_LINE in r.getMessage()}
+    assert logging.DEBUG in levels
+    assert (logging.INFO in levels) == written
+
+
 @pytest.mark.parametrize('trouble', [
     lambda: tools._ui_alerts.append({'kind': 'low_listings'}),
     lambda: tools._ui_alerts.append({'kind': 'model_reported'}),
