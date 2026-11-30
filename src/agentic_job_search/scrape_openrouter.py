@@ -70,7 +70,14 @@ from agentic_job_search.config import (
 )
 from agentic_job_search.endpoint_pin import http_status_of, is_rate_limited, price_text, provider_of
 from agentic_job_search.preferences import RUN_DIR
-from agentic_job_search.snapshot_prune import drop_job_detail_pane, note_pending_selection, prune_search_snapshot
+from agentic_job_search.snapshot_prune import (
+    drop_job_detail_pane,
+    line_of_ref,
+    note_pending_selection,
+    pending_panel,
+    prune_search_snapshot,
+    refs_one_character_off,
+)
 from agentic_job_search.text_budget import format_compact_count, quote_for_error, snippet, truncate_reported
 from agentic_job_search.triage import provider_error
 
@@ -89,6 +96,10 @@ _FILENAME_ARG = 'filename'
 # Every other browser tool (click, type, select, key press, navigate, wait) may re-render it.
 _REF_PRESERVING_TOOL_NAMES = frozenset({_SNAPSHOT_TOOL_NAME, _FIND_TOOL_NAME, 'browser_evaluate'})
 FIND_CAPTURE_DIR = RUN_DIR / 'find_captures'
+_CLICK_TOOL_NAME = 'browser_click'
+_WAIT_TOOL_NAME = 'browser_wait_for'
+_REF_NOT_FOUND_RE = re.compile(r'Ref ([A-Za-z0-9]+) not found')
+_CARDLESS_PRUNE_LEVEL = 'cards'   # the mildest SNAPSHOT_PRUNE_LEVELS that keeps no card ref
 
 # Choose Chip Option (2026-11-13): the date filter's radio input is hidden and its rows share hashed
 # class names, so the model clicked `input[aria-label="Past week"]` (not visible) or a class
@@ -115,6 +126,25 @@ def click_failure_hint(tool_name: str, error_text: str) -> str:
     if tool_name in _HINTED_TOOL_NAMES and any(error in error_text for error in _SELECTOR_ERRORS):
         return CLICK_FAILURE_HINT
     return ''
+
+
+def near_ref_hint(error_text: str, page: str) -> str:
+    '''For a ref the page does not have: the refs one character off it, with their lines; else ''.
+
+    On 2026-11-30 qwen3.6:35b-mlx (Ollama MLX) sent f28e2831 for f38e2831. The model still chooses.
+    Result cards are left out whatever SCRAPER_SNAPSHOT_PRUNE_LEVEL is: nothing in the job results
+    list is ever offered as a click.
+    '''
+    missing = _REF_NOT_FOUND_RE.search(error_text)
+    if not missing or not page:
+        return ''
+    cardless = prune_search_snapshot(page, _CARDLESS_PRUNE_LEVEL, 'page searched for a near ref')
+    near = refs_one_character_off(cardless, missing.group(1))
+    if not near:
+        return ''
+    named = '; '.join(f'{ref} ({line_of_ref(cardless, ref)})' for ref in near)
+    return (f'\nHint: {missing.group(1)} is not on the newest snapshot. Refs there that differ from it by one '
+            f'character: {named}. If one of these is the element you meant, use it exactly as written.')
 
 
 def _capture_oversized_find(out: str, query: str | None) -> None:
@@ -726,6 +756,8 @@ class ScrapeSession:
         self._last_page = ''       # _warn_when_stuck: the newest full snapshot without its refs...
         self._same_page_count = 0  # ...and how many times in a row it was read
         self._last_step = 'nothing yet'
+        self._shown_page = ''      # the newest full snapshot as the model read it
+        self._clicked_line = ''    # line_of_ref of the last click that worked, see _refuse_repeat_click
         self._started_at = time.monotonic()
         self._last_info_at = self._started_at
         # True until a full snapshot is taken and again after any page-changing browser tool:
@@ -748,6 +780,9 @@ class ScrapeSession:
         full snapshot), so such a snapshot is sent whole from the start. The fallback stays for a
         ref that went stale without an action, and its INFO line names the tool before it.
         '''
+        if name == _CLICK_TOOL_NAME and (refusal := self._refuse_repeat_click(args)):
+            return refusal
+        page_if_fresh = '' if self._refs_stale else self._shown_page
         previous_tool = self._last_browser_tool
         self._last_browser_tool = name
         if name not in _REF_PRESERVING_TOOL_NAMES:
@@ -780,7 +815,8 @@ class ScrapeSession:
                     f'Stage 1b: browser tool {name} failed for query {self.query!r} '
                     f'(args {snippet(args)}): {type(ex).__name__}: {browser_error_for_log(ex)}'
                 )
-                return f'ERROR calling {name}: {ex}{click_failure_hint(name, str(ex))}'
+                return (f'ERROR calling {name}: {ex}{click_failure_hint(name, str(ex))}'
+                        f'{near_ref_hint(str(ex), page_if_fresh)}')
             whole_page = {k: v for k, v in args.items() if k != _SNAPSHOT_TARGET_ARG}
             try:
                 out = await self._browser(name, whole_page)
@@ -796,6 +832,10 @@ class ScrapeSession:
                         f'({browser_error_for_log(ex)}) with no page-changing action since the last full '
                         f'snapshot (previous tool: {previous_tool}); returned a full snapshot instead')
             return self._full_snapshot_reply(name, target, f'failed ({browser_error_for_log(ex)})', out)
+        if name == _CLICK_TOOL_NAME:
+            self._clicked_line = line_of_ref(self._shown_page, str(args.get('target', '')))
+        elif name not in _REF_PRESERVING_TOOL_NAMES and name != _WAIT_TOOL_NAME:
+            self._clicked_line = ''
         if name not in _REF_PRESERVING_TOOL_NAMES:
             self._refs_stale = True
         elif name == _SNAPSHOT_TOOL_NAME and not target:
@@ -805,8 +845,30 @@ class ScrapeSession:
         if name in (_SNAPSHOT_TOOL_NAME, _FIND_TOOL_NAME):
             out = self._prune_page(name, out)
         if name == _SNAPSHOT_TOOL_NAME and not target:
+            self._shown_page = out
             self._warn_when_stuck(out)
         return out
+
+    def _refuse_repeat_click(self, args: dict) -> str | None:
+        '''Refuse Repeated Chip Option: the refusal for clicking again the option just clicked in a panel
+        that shows a selection, else None.
+
+        The note alone was not enough: on 2026-11-30 the "AI Architect" search read it five times and
+        clicked "Past week" again each time. Nothing is clicked by code. Only the option of the last
+        click that worked is refused, only inside the open panel, and only on a fresh snapshot, so
+        another option, the chip, "Reset" and the same option after "Show results" stay clickable.
+        '''
+        if self._refs_stale or not self._clicked_line or not (panel := pending_panel(self._shown_page)):
+            return None
+        show_results_ref, refs_inside = panel
+        target = str(args.get('target', ''))
+        if target not in refs_inside or line_of_ref(self._shown_page, target) != self._clicked_line:
+            return None
+        logger.info(f'Stage 1b: refused a repeated click on {self._clicked_line!r} for query {self.query!r}: '
+                    f'the open panel already has a selection; told to click "Show results" ({show_results_ref})')
+        return (f'REFUSED, nothing was clicked: you clicked this option just before and the open panel has a '
+                f'selection ("Reset" is enabled). Click "Show results" (target {show_results_ref}) now, then take '
+                f"a snapshot and check the chip's label.")
 
     def _prune_page(self, name: str, out: str) -> str:
         '''A page read as the model is shown it: no job detail pane, then SCRAPER_SNAPSHOT_PRUNE_LEVEL,
@@ -822,7 +884,8 @@ class ScrapeSession:
         '''A full snapshot given in place of one narrowed to `target`, with a note telling the model so.'''
         note = (f'NOTE: browser_snapshot with target {target!r} was not used: {why}. '
                 f'Here is a full snapshot instead. Only refs from this snapshot are valid now.\n\n')
-        return note + self._prune_page(name, out)
+        self._shown_page = self._prune_page(name, out)
+        return note + self._shown_page
 
     def _log_step(self, name: str, args: dict) -> None:
         '''One DEBUG line naming the step just taken, if SCRAPER_PROGRESS_LOG_SECONDS passed in silence.

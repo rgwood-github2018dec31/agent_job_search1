@@ -241,6 +241,8 @@ def prune_search_snapshot(text: str, level: str, what: str) -> str:
 # "Past week" again and again for most of three searches.
 _PANEL_RESET_RE = re.compile(r'^- button "Reset"(?! \[disabled\])(?=[\s:\[]|$)')
 _PANEL_SHOW_RESULTS_RE = re.compile(r'^- link "Show results".*?\[ref=([^\]]+)\]')
+_REF_RE = re.compile(r'\[ref=([^\]]+)\]')
+_TAG_RE = re.compile(r' \[[^\]]*\]')
 
 
 def note_pending_selection(text: str) -> str:
@@ -261,6 +263,41 @@ def note_pending_selection(text: str) -> str:
                    f"(target {match.group(1)}) now, then check the chip's label. Only if the wrong option "
                    f'was clicked, click the right one first.]')
     return '\n'.join(out)
+
+
+def pending_panel(text: str) -> tuple[str, set[str]] | None:
+    '''The open chip panel with an option selected: its "Show results" ref and the refs inside it.
+
+    The refs are those between the panel's chip (the expanded button, left out: clicking it again
+    closes the panel) and its "Reset" button. None when no such panel is open.
+    '''
+    lines = text.split('\n')
+    for i, line in enumerate(lines):
+        match = _PANEL_SHOW_RESULTS_RE.match(line.strip())
+        if not match or not _follows_enabled_reset(lines, i):
+            continue
+        depth = _indent(line)
+        start = i
+        while start and (not lines[start - 1].strip() or _indent(lines[start - 1]) >= depth):
+            start -= 1
+            if _indent(lines[start]) == depth and '[expanded]' in lines[start]:
+                start = _subtree_end(lines, start)
+                break
+        reset = next(n for n in range(i - 1, -1, -1) if lines[n].strip() and _indent(lines[n]) == depth)
+        return match.group(1), set(_REF_RE.findall('\n'.join(lines[start:reset])))
+    return None
+
+
+def line_of_ref(text: str, ref: str) -> str:
+    '''The snapshot line of `ref` without its tags, e.g. `- paragraph: Past week`; '' when not there.'''
+    line = next((x for x in text.split('\n') if f'[ref={ref}]' in x), '')
+    return _TAG_RE.sub('', line).strip()
+
+
+def refs_one_character_off(text: str, ref: str) -> list[str]:
+    '''The refs on the page as long as `ref` that differ from it in exactly one character.'''
+    return sorted({other for other in _REF_RE.findall(text)
+                   if len(other) == len(ref) and sum(a != b for a, b in zip(other, ref, strict=True)) == 1})
 
 
 def _follows_enabled_reset(lines: list[str], index: int) -> bool:

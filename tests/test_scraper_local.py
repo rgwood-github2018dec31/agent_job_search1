@@ -496,3 +496,84 @@ async def test_nothing_is_searched_again_when_every_local_query_finished(monkeyp
     (234000, '234k'), (999_950, '1M'), (2_340_000, '2.34M')])
 def test_a_log_count_is_shown_to_three_significant_digits(count, expected):
     assert format_compact_count(count) == expected
+
+
+# --- Refuse Repeated Chip Option, and near refs ---------------------------------------------------
+OPEN_PANEL = '''```yaml
+- toolbar [ref=e1]:
+  - button [expanded] [ref=e2]:
+    - generic "Filter by Date posted" [ref=e3]
+  - paragraph [ref=e4]: Past month
+  - paragraph [ref=e5]: Past week
+  - button "Reset" [ref=e6]
+  - link "Show results" [ref=e7]
+- paragraph [ref=f38e2831]: European Union
+```'''
+
+
+async def _clicks(targets, page=OPEN_PANEL):
+    '''A snapshot before each click; the targets that reached the browser, and the last reply.'''
+    clicked = []
+
+    async def browser(name, args):
+        if name == 'browser_snapshot':
+            return page
+        clicked.append(args['target'])
+        return 'clicked'
+
+    session = so.ScrapeSession(browser, 'Q', model=LOCAL_MODEL)
+    out = ''
+    for target in targets:
+        await session._call_browser_tool('browser_snapshot', {})
+        out = await session._call_browser_tool('browser_click', {'target': target})
+    return clicked, out
+
+
+async def test_the_option_just_clicked_is_refused_and_show_results_is_named():
+    clicked, out = await _clicks(['e5', 'e5'])
+    assert clicked == ['e5']
+    assert out.startswith('REFUSED') and 'target e7' in out
+
+
+@pytest.mark.parametrize('targets', [
+    ['e5', 'e4'],         # another option
+    ['e2', 'e2'],         # the chip, which closes the panel
+    ['e6', 'e6'],         # Reset
+    ['e5', 'e7', 'e5'],   # the same option after "Show results"
+])
+async def test_every_other_click_in_the_panel_goes_through(targets):
+    assert (await _clicks(targets))[0] == targets
+
+
+async def test_a_panel_without_a_selection_refuses_nothing():
+    page = OPEN_PANEL.replace('"Reset"', '"Reset" [disabled]')
+    assert (await _clicks(['e5', 'e5'], page))[0] == ['e5', 'e5']
+
+
+async def _click_missing_ref(page, snapshot_first=True):
+    async def browser(name, args):
+        if name == 'browser_snapshot':
+            return page
+        raise RuntimeError(f'Error: Ref {args["target"]} not found in the current page snapshot.')
+
+    session = so.ScrapeSession(browser, 'Q', model=LOCAL_MODEL)
+    if snapshot_first:
+        await session._call_browser_tool('browser_snapshot', {})
+    return await session._call_browser_tool('browser_click', {'target': 'f28e2831'})
+
+
+async def test_a_miscopied_ref_is_answered_with_the_ref_one_character_off():
+    assert 'f38e2831 (- paragraph: European Union)' in await _click_missing_ref(OPEN_PANEL)
+
+
+async def test_no_near_ref_or_no_fresh_snapshot_gives_no_hint():
+    assert 'Hint' not in await _click_missing_ref(OPEN_PANEL.replace('f38e2831', 'f99e0000'))
+    assert 'Hint' not in await _click_missing_ref(OPEN_PANEL, snapshot_first=False)
+
+
+async def test_a_result_card_is_never_offered_as_a_near_ref(monkeypatch):
+    monkeypatch.setattr(so._config, 'SCRAPER_SNAPSHOT_PRUNE_LEVEL', None)
+    card = ('- generic [ref=e1]:\n  - button "Staff AI Engineer (Verified job) Acme Canada (Remote) Dismiss Staff AI '
+            'Engineer job" [ref=f38e2831] [cursor=pointer]:\n    - button "Dismiss Staff AI Engineer job" [ref=f28e2832]')
+    out = await _click_missing_ref(f'```yaml\n{card}\n```')
+    assert 'f38e2831' not in out and 'f28e2832' not in out

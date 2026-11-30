@@ -51,7 +51,7 @@ from agentic_job_search.config import (
     SCRAPER_SNAPSHOT_RESULT_MAX_CHARS,
 )
 from agentic_job_search.preferences import RUN_DIR
-from agentic_job_search.snapshot_prune import SNAPSHOT_PRUNE_LEVELS, prune_search_snapshot
+from agentic_job_search.snapshot_prune import SNAPSHOT_PRUNE_LEVELS, note_pending_selection, prune_search_snapshot
 from agentic_job_search.text_budget import snippet, truncate_reported
 from utils_tools_n_agents_common.logging_setup import setup_logging
 from utils_tools_n_agents_common.mcp_client import unwrap_exception
@@ -70,20 +70,23 @@ DEFAULT_MODELS = [
     'ministral-3:latest',                                   # dense, Q4_K_M
     'qwen3.6:27b-mlx',                                      # Ollama MLX, dense 27B, nvfp4
 ]
-QUERY = 'Staff AI Engineer'
+QUERY = 'AI Architect'
 # The search URL the system prompt prescribes (agent.build_scraper_prompt): the query plus ', remote',
 # and an empty f_SAL. A scripted navigation elsewhere made models navigate again (2026-11-25).
 SEARCH_URL = f'https://www.linkedin.com/jobs/search-results/?keywords={quote_plus(QUERY + ", remote")}&f_SAL='
 # Filters the prompt says to set by clicking chips, never in the URL.
 URL_FILTER_PARAMETER_RE = re.compile(r'[?&](geoId|f_TPR|f_E|location)=')
-# Saved snapshots of the search page (results, filter chips, detail pane) from the baseline query
-# of 2026-11-24 (deepseek/deepseek-v4.1-flash-1017, 18:59-19:07 local), by file name.
-SEARCH_PAGE_SNAPSHOT = 'page-2026-11-25T00-00-08-305Z.yml'
-LATE_SNAPSHOTS = ['page-2026-11-25T00-00-08-305Z.yml', 'page-2026-11-25T00-00-27-648Z.yml',
-                  'page-2026-11-25T00-00-37-588Z.yml', 'page-2026-11-25T00-02-43-829Z.yml']
+# Saved pages of the "AI Architect" / Canada search of 2026-11-30 (qwen3.6:35b-mlx), by file name. Kept
+# in run_dir: the pages of 2026-11-24 used before were gone from the temp folder by 2026-11-30.
+SNAPSHOT_DIR = RUN_DIR / 'replay_corpus' / 'scraper_snapshots_2026-11-30'
+SEARCH_PAGE_SNAPSHOT = 'page-2026-11-30T16-19-13-240Z.yml'
+# The late pages end in that search's "Past week" loop: the panel shown twice with the note of
+# note_pending_selection, after a repeated click. The next click should be "Show results".
+LATE_SNAPSHOTS = ['page-2026-11-30T16-20-25-082Z.yml', 'page-2026-11-30T16-20-45-753Z.yml',
+                  'page-2026-11-30T16-21-06-005Z.yml', 'page-2026-11-30T16-21-31-528Z.yml']
 # The clicks between the late snapshots: the text of the element clicked on the snapshot before each.
 # Their refs are looked up on that page: made-up refs were copied by a model (Nex, 2026-11-25).
-LATE_CLICKS = ['Filter by Date posted', 'Filter by Date posted', 'Past week']
+LATE_CLICKS = ['Filter by Date posted', 'Past week', 'Past week']
 PAGE_REF_RE = re.compile(r'\[ref=([A-Za-z0-9]+)\]')
 REF_VALUE_RE = re.compile(r'(e\d+|f\d+e\d+)')
 REF_ARGUMENT_KEYS = ('ref', 'target')
@@ -101,11 +104,13 @@ def snapshot_result(snapshot_dir: Path, name: str, query: str, prune_level: str 
         page = path.read_text(encoding='utf-8')
     except OSError as ex:
         raise RuntimeError(f'cannot read saved snapshot {path} ({type(ex).__name__}: {ex}); a real run '
-                           f'writes them to agent.PLAYWRIGHT_OUTPUT_DIR, which is cleared on reboot') from ex
+                           f'writes such pages to agent.PLAYWRIGHT_OUTPUT_DIR, a temp folder; copy them into '
+                           f'SNAPSHOT_DIR') from ex
     text = f'### Page\n- Page URL: {SEARCH_URL}\n### Snapshot\n```yaml\n{page}\n```'
     text = so.drop_job_detail_pane(text, f'saved snapshot {name}')
     if prune_level:
         text = prune_search_snapshot(text, prune_level, f'saved snapshot {name}')
+    text = note_pending_selection(text)
     return truncate_reported(text, SCRAPER_SNAPSHOT_RESULT_MAX_CHARS, f'saved snapshot {name}')
 
 
@@ -252,7 +257,7 @@ async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--model', action='append', help='A local scraper model, repeatable. Default: DEFAULT_MODELS.')
     parser.add_argument('--repeat', type=int, default=1, help='Times each scenario is asked of each model.')
-    parser.add_argument('--snapshot-dir', type=Path, default=agent.PLAYWRIGHT_OUTPUT_DIR)
+    parser.add_argument('--snapshot-dir', type=Path, default=SNAPSHOT_DIR)
     parser.add_argument('--snapshot-prune-level', choices=['off', *SNAPSHOT_PRUNE_LEVELS],
                         default=SCRAPER_SNAPSHOT_PRUNE_LEVEL or 'off',
                         help='Prune each saved page as Stage 1b would (default SCRAPER_SNAPSHOT_PRUNE_LEVEL).')
