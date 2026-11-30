@@ -164,7 +164,7 @@ src/agentic_job_search/
   triage.py                       # Local triage and non-Anthropic rating calls (MCP client lives in utils_tools_n_agents_common)
   endpoint_pin.py                 # Per-run OpenRouter endpoint choice for MODEL_NAME_SINGLE_TURN (asks the tool server's rank_providers)
   scrape_openrouter.py            # Stage 1b: OpenRouter function-calling scraper loop (default path)
-  snapshot_prune.py               # Stage 1b: drops the job detail pane, then prunes the snapshot to SCRAPER_SNAPSHOT_PRUNE_LEVEL (chrome/cards/no_cards)
+  snapshot_prune.py               # Stage 1b: drops the job detail pane, then prunes the snapshot to SCRAPER_SNAPSHOT_PRUNE_LEVEL (chrome/cards/no_cards), then notes a pending chip selection
   extract_openrouter.py           # Page text in, one submit_job_extract out (the model has no browser)
   evidence.py                     # Verify Source Reference: a prediction stands only on a citation found in its input
   pdf_ocr.py                      # OCR Scanned PDF: a PDF with no text layer is rendered and read by a local vision model, labelled locally

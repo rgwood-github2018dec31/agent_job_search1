@@ -1,7 +1,7 @@
 '''Prune Search Snapshot (POC): what each level keeps of a search page, and that no card ref survives.'''
 import pytest
 from agentic_job_search.config import SNAPSHOT_PRUNE_LEVEL_CARDS, SNAPSHOT_PRUNE_LEVEL_CHROME, SNAPSHOT_PRUNE_LEVEL_NO_CARDS
-from agentic_job_search.snapshot_prune import prune_search_snapshot
+from agentic_job_search.snapshot_prune import note_pending_selection, prune_search_snapshot
 
 PAGE = '''### Page
 - Page URL: https://www.linkedin.com/jobs/search/
@@ -70,3 +70,51 @@ def test_no_cards_leaves_one_counted_line():
 def test_an_unknown_level_raises():
     with pytest.raises(ValueError, match='unknown snapshot prune level'):
         prune_search_snapshot(PAGE, 'all', 'test')
+
+
+# --- Note Pending Chip Selection (2026-11-27: "Past week" clicked again until the iteration cap) ---
+# The two Date posted panels of that run, cut from its snapshots: options with no state (paragraph), and radios.
+
+PARAGRAPH_OPTIONS = '''- paragraph [ref=f26e4087]: Past month
+                  - paragraph [ref=f26e4093]: Past week
+                  - paragraph [ref=f26e4099]: Past 24 hours'''
+RADIO_OPTIONS = '''- radio "Past week" [checked] [active] [ref=e4107] [cursor=pointer]:
+                    - paragraph [ref=e4112]: Past week'''
+
+
+def _panel(reset: str, options: str = PARAGRAPH_OPTIONS) -> str:
+    return f'''            - generic [ref=f26e2738]:
+              - button [expanded] [ref=f26e2739] [cursor=pointer]:
+                - generic "Filter by Date posted" [ref=f26e2740]
+              - generic [ref=f26e4079]:
+                - generic [ref=f26e4081]:
+                  {options}
+                - generic [ref=f26e4100]:
+                  - button "Reset" {reset}
+                  - link "Show results" [ref=f26e4102] [cursor=pointer]:
+                    - /url: https://www.linkedin.com/jobs/search-results/?keywords=Principal+AI+Engineer
+            - button "Next" [ref=f26e5000]'''
+
+
+ENABLED = '[ref=f26e4101] [cursor=pointer]'
+DISABLED = '[disabled] [ref=f26e4101]'
+
+
+@pytest.mark.parametrize('options', [PARAGRAPH_OPTIONS, RADIO_OPTIONS])
+@pytest.mark.parametrize('level', [None, SNAPSHOT_PRUNE_LEVEL_CHROME, SNAPSHOT_PRUNE_LEVEL_CARDS, SNAPSHOT_PRUNE_LEVEL_NO_CARDS])
+def test_a_panel_with_a_selection_is_noted_with_the_ref_to_click(level, options):
+    page = _panel(ENABLED, options)
+    page = prune_search_snapshot(page, level, 'test') if level else page
+    out = note_pending_selection(page)
+    assert out.count('[note:') == 1 and 'target f26e4102' in out
+    assert [line for line in out.split('\n') if '[note:' not in line] == page.split('\n')
+
+
+@pytest.mark.parametrize('page', [PAGE, _panel(DISABLED), '- link "Show results" [ref=e1]', ''])
+def test_no_selection_or_no_panel_gets_no_note(page):
+    assert note_pending_selection(page) == page
+
+
+def test_another_sibling_between_reset_and_show_results_gets_no_note():
+    page = '- button "Reset" [ref=e1]\n- button "Cancel" [ref=e2]\n- link "Show results" [ref=e3]'
+    assert note_pending_selection(page) == page

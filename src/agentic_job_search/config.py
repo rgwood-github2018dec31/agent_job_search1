@@ -515,9 +515,12 @@ SCRAPER_MODEL_OVERRIDE: str | None = None
 # Context window asked of Ollama for a local scraper model. Ollama's default window is a few
 # thousand tokens, and it drops the oldest messages of a longer prompt without an error: on
 # 2026-11-24 Nex-N2.5-mini's 336K-char conversation lost its user message that way and failed in the
-# chat template ("No user query found"). 128K is gpt-oss:20b's maximum. The page-result window
-# below keeps a conversation far inside it; one that outgrows it still stops with an error.
-SCRAPER_LOCAL_NUM_CTX = 131_072
+# chat template ("No user query found"). It must not exceed tools_llm_local's cap for the model
+# (context_cap_tokens_by_model in its config.yaml), which cuts the window without an error: on
+# 2026-11-27 131,072 was asked, 32,768 was given, and the guard below checked against the former.
+# The user's choice 2026-11-30, with a cap override for MODEL_NAME_SCRAPER there. The page-result
+# window below keeps a conversation far inside it; one that outgrows it still stops with an error.
+SCRAPER_LOCAL_NUM_CTX = 65_536
 # Characters per token assumed when checking a local scraper prompt against SCRAPER_LOCAL_NUM_CTX
 # before sending it. Measured 2026-11-24/25: ~2.6 chars/token on a late Nex conversation, ~3.2 on
 # snapshot-like rows with gpt-oss:20b; set below both so the check stops early, never late.

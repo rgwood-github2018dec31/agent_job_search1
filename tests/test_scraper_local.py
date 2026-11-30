@@ -310,6 +310,37 @@ async def test_a_reply_whose_prompt_filled_the_window_is_not_used(monkeypatch):
         await session.run('sys', 'user', TOOLS)
 
 
+async def test_a_servers_notice_is_logged_once_per_kind(monkeypatch, caplog):
+    '''2026-11-27: the server cut the context window on every turn and said so in `notices`.'''
+    prompts = iter((31169, 31363))
+
+    async def fake_call(url, tool, args, timeout_seconds=None):
+        return json.dumps({'done_reason': 'stop', 'message': {'role': 'assistant', 'content': 'hm'}, 'prompt_eval_count': 5,
+                           'notices': ['context window reduced: 65536 to 32768', f'the prompt used {next(prompts)} tokens']})
+
+    monkeypatch.setattr(so, 'call_mcp_tool', fake_call)
+    session = so.ScrapeSession(lambda *a: None, 'Staff AI Engineer', model=LOCAL_MODEL)
+    for _ in range(2):
+        await session._chat_local({'messages': [{'role': 'user', 'content': 'go'}], 'tools': TOOLS})
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == 'WARNING']
+    assert len(warnings) == 2 and 'context window reduced' in warnings[0] and 'used 31169 tokens' in warnings[1]
+    assert all('Staff AI Engineer' in w for w in warnings)
+
+
+def test_a_refused_evaluate_logs_the_javascript(caplog):
+    body = "() => document.querySelector('label').click()"
+    assert so._guard_call('browser_evaluate', {'function': body}).startswith('REFUSED')
+    assert body in caplog.text
+
+
+async def test_the_model_reads_the_pending_selection_note():
+    async def browser(name, args):
+        return '- button "Reset" [ref=e1]\n- link "Show results" [ref=e2]'
+
+    session = so.ScrapeSession(browser, 'Q', model=LOCAL_MODEL)
+    assert '(target e2)' in await session._call_browser_tool('browser_snapshot', {})
+
+
 def test_the_default_scraper_is_the_chosen_local_model_with_an_openrouter_fallback():
     from agentic_job_search import config
     assert config.MODEL_NAME_SCRAPER == 'qwen3.6:35b-mlx'

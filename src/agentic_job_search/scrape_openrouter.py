@@ -67,12 +67,13 @@ from agentic_job_search.config import (
 )
 from agentic_job_search.endpoint_pin import http_status_of, is_rate_limited, price_text, provider_of
 from agentic_job_search.preferences import RUN_DIR
-from agentic_job_search.snapshot_prune import drop_job_detail_pane, prune_search_snapshot
+from agentic_job_search.snapshot_prune import drop_job_detail_pane, note_pending_selection, prune_search_snapshot
 from agentic_job_search.text_budget import format_compact_count, quote_for_error, snippet, truncate_reported
 from agentic_job_search.triage import provider_error
 
 logger = logging.getLogger(__name__)
 
+_DIGITS_RE = re.compile(r'\d+')
 _FIND_TOOL_NAME = 'browser_find'
 _SNAPSHOT_TOOL_NAME = 'browser_snapshot'
 _SNAPSHOT_TARGET_ARG = 'target'   # narrows a snapshot to one element (a ref or a CSS selector)
@@ -97,8 +98,9 @@ _SELECTOR_ERRORS = (
 )
 CLICK_FAILURE_HINT = (
     '\nHint: that selector matched a hidden element, several elements, or none. Take a fresh full '
-    'snapshot and use the ref it shows for the element, or click the visible row or label by its '
-    'text, e.g. label:has-text("<option name>"). Do not retry the same selector.')
+    'snapshot and use the bare ref it shows for the element (for an option, the ref of its own line). '
+    'Do not guess another selector. An option is clicked once, then "Show results": a panel may not '
+    'show which option is selected.')
 
 
 def click_failure_hint(tool_name: str, error_text: str) -> str:
@@ -313,6 +315,7 @@ def local_reply_as_chat_reply(raw: str, model: str, query: str, call_id_prefix: 
                   'prompt_tokens_details': {'cached_tokens': data.get('prompt_eval_cached_count') or 0}},
         'cost_usd': 0.0,
         'provider': 'local',
+        'notices': data.get('notices') or [],
     }
 
 
@@ -596,7 +599,8 @@ def _guard_call(name: str, args: dict) -> str | None:
     if name == 'browser_evaluate':
         body = str(args.get('function', ''))
         if '.click(' in body or 'dispatchEvent' in body:
-            logger.error('Stage 1b: REFUSED browser_evaluate that drives the page')
+            logger.error(f'Stage 1b: REFUSED browser_evaluate that drives the page, for query '
+                         f'{tools_generic._current_query!r}: {snippet(body)}')
             return 'REFUSED: JavaScript may read the page, never drive it. No .click() or dispatchEvent.'
     return None
 
@@ -695,6 +699,7 @@ class ScrapeSession:
         self.blocked = False
         self.records = 0          # completed record_listings calls
         self.nudges = 0
+        self._notice_kinds_logged: set[str] = set()   # _log_notices
         # Turns and completion tokens on the endpoint currently pinned, for _drop_verbose_endpoint.
         self._endpoint_turns = 0
         self._endpoint_completion = 0
@@ -783,11 +788,14 @@ class ScrapeSession:
         return out
 
     def _prune_page(self, name: str, out: str) -> str:
-        '''A page read as the model is shown it: no job detail pane, then SCRAPER_SNAPSHOT_PRUNE_LEVEL.'''
+        '''A page read as the model is shown it: no job detail pane, then SCRAPER_SNAPSHOT_PRUNE_LEVEL,
+        then Note Pending Chip Selection.'''
         what = f'{name} result for query {self.query!r}'
         out = drop_job_detail_pane(out, what)
         level = _config.SCRAPER_SNAPSHOT_PRUNE_LEVEL   # read per call: --scraper-snapshot-prune sets it
-        return prune_search_snapshot(out, level, what) if level else out
+        if level:
+            out = prune_search_snapshot(out, level, what)
+        return note_pending_selection(out)
 
     def _full_snapshot_reply(self, name: str, target: str, why: str, out: str) -> str:
         '''A full snapshot given in place of one narrowed to `target`, with a note telling the model so.'''
@@ -946,6 +954,7 @@ class ScrapeSession:
                 note = {'role': 'user', 'content': TOOL_CALL_PARSE_RETRY_NOTE.format(error=snippet(str(ex)))}
                 args = {**args, 'messages': [*ollama_messages(messages), note]}
         reply = local_reply_as_chat_reply(raw, self.model, self.query, f'call_{len(messages)}_')
+        self._log_notices(reply['notices'], estimate)
         prompt_tokens = reply['usage']['prompt_tokens']
         if prompt_tokens >= SCRAPER_LOCAL_NUM_CTX * SCRAPER_LOCAL_CONTEXT_FULL_SHARE:
             raise ScraperContextOverflowError(
@@ -956,6 +965,22 @@ class ScrapeSession:
         logger.debug(f'Stage 1b: local turn {self.iterations}: {prompt_tokens:,} prompt tokens '
                      f'({reply["usage"]["prompt_tokens_details"]["cached_tokens"]:,} reused, ~{estimate:,} estimated)')
         return json.dumps(reply)
+
+    def _log_notices(self, notices: list[str], estimate: int) -> None:
+        '''Log the server's notices (a capped or filled context window) as WARNINGs.
+
+        A notice repeats on every turn with other token counts, so each kind (its text with the
+        numbers taken out) is logged once per query. 2026-11-27: the server cut the window asked for
+        on every turn and said so here; nobody read it, and the context guard checked the wrong window.
+        '''
+        for notice in notices:
+            kind = _DIGITS_RE.sub('#', str(notice))
+            if kind in self._notice_kinds_logged:
+                continue
+            self._notice_kinds_logged.add(kind)
+            logger.warning(f'Stage 1b: {self.model} for query {self.query!r} at turn {self.iterations} '
+                           f'(num_ctx={SCRAPER_LOCAL_NUM_CTX:,} asked, ~{estimate:,} prompt tokens estimated): '
+                           f'{notice} (logged once per query)')
 
     async def _drop_verbose_endpoint(self, completion_tokens: int) -> None:
         '''Switch off an endpoint whose turns are far longer than this job needs.

@@ -672,10 +672,10 @@ For **Date posted** and **Experience level**: click the chip, click the option, 
 **How to click an option in a chip's panel.** Each option is a radio button drawn as a row with
 its name as text. The radio `input` itself is hidden, so a click on `input[aria-label="…"]` always
 times out with "element is not visible". Every row also shares the same scrambled class names, so
-a CSS class selector matches all of them. Click the option's **visible row or label by its
-text** instead: use the ref the fresh snapshot gives that option, or a text selector such as
-`label:has-text("<option name>")`. If one way fails, switch to the other. Do not retry the same
-selector.
+a CSS class selector matches all of them, and text selectors have matched nothing. Click the option by
+**the bare ref the fresh snapshot gives its line** (for example the ref of `paragraph: Past week`).
+Click it **once**, then click "Show results". The panel may not show which option is selected:
+an enabled "Reset" button in the panel means one is. Never click the same option again to make sure.
 
 `target` takes the **bare ref exactly as the snapshot shows it**, e.g. `target: "e1202"` — not
 `[ref=e1202]`, not the snapshot's display text like `button "Location"`, and there is no `ref`

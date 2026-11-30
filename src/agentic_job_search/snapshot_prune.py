@@ -232,3 +232,42 @@ def prune_search_snapshot(text: str, level: str, what: str) -> str:
     if _YAML_FENCE_RE.search(text):
         return _YAML_FENCE_RE.sub(lambda m: m.group(1) + prune_block(m.group(2)) + m.group(3), text)
     return prune_block(text)
+
+
+# --- Note Pending Chip Selection (2026-11-30) ----------------------------------------------------
+# An open chip panel ends in a "Reset" button and a "Show results" link, side by side. Reset is
+# disabled until an option is chosen. In one variant of the Date posted panel the options are bare
+# paragraphs, so Reset is the only sign that a click landed: on 2026-11-27 the scraper clicked
+# "Past week" again and again for most of three searches.
+_PANEL_RESET_RE = re.compile(r'^- button "Reset"(?! \[disabled\])(?=[\s:\[]|$)')
+_PANEL_SHOW_RESULTS_RE = re.compile(r'^- link "Show results".*?\[ref=([^\]]+)\]')
+
+
+def note_pending_selection(text: str) -> str:
+    '''The snapshot with a line added after each open chip panel that has an option selected.
+
+    Run after pruning, at every level. It only tells the model what the page shows: the model still
+    chooses the click. Text with no such panel is returned unchanged.
+    '''
+    lines = text.split('\n')
+    out: list[str] = []
+    for i, line in enumerate(lines):
+        out.append(line)
+        match = _PANEL_SHOW_RESULTS_RE.match(line.strip())
+        if not match or not _follows_enabled_reset(lines, i):
+            continue
+        out.append(f'{" " * _indent(line)}- [note: an option in this open panel IS selected ("Reset" is enabled), even '
+                   f'if no option is marked as checked. Do not click the same option again: click "Show results" '
+                   f"(target {match.group(1)}) now, then check the chip's label. Only if the wrong option "
+                   f'was clicked, click the right one first.]')
+    return '\n'.join(out)
+
+
+def _follows_enabled_reset(lines: list[str], index: int) -> bool:
+    '''Whether the sibling just above lines[index] is an enabled "Reset" button.'''
+    depth = _indent(lines[index])
+    for line in reversed(lines[:index]):
+        if not line.strip() or _indent(line) > depth:
+            continue
+        return _indent(line) == depth and bool(_PANEL_RESET_RE.match(line.strip()))
+    return False
