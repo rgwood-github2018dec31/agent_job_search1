@@ -1019,9 +1019,10 @@ class ScrapeSession:
                     reduction_percent = round(100 * (1 - chars_after / chars_before))
                     # INFO, not WARNING: the window is by design (SCRAPER_*_PAGE_RESULTS_KEPT) and the
                     # model is told in the stub; one line per elision keeps what was cut visible.
-                    logger.info(f'Stage 1b: elided {name} yaml {format_compact_count(chars_before)} -> '
-                                f'{format_compact_count(chars_after)} chars (-{reduction_percent}%) for '
-                                f'query {self.query!r} at turn {self.iterations}; newest {keep} kept whole')
+                    logger.info(f'Stage 1b: "{self.query}" turn {self.iterations}: shortened an outdated {name} result '
+                                f'in the conversation sent to {self.model}, to save context: '
+                                f'{format_compact_count(chars_before)} -> {format_compact_count(chars_after)} chars '
+                                f'(-{reduction_percent}%); page results still sent in full: {keep} (the newest)')
             chat_args = {'messages': messages, 'model': self.model, 'tools': tools}
             if self.pin is not None and self.pin.tag:
                 chat_args['provider'] = self.pin.tag

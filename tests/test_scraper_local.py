@@ -247,7 +247,8 @@ def _local_reply(tool_name: str | None, prompt_eval_count: int = 900) -> str:
                                                     'tool_calls': calls}})
 
 
-async def test_a_local_query_sends_each_old_snapshot_as_a_stub(monkeypatch):
+async def test_a_local_query_sends_each_old_snapshot_as_a_stub(monkeypatch, caplog):
+    caplog.set_level('INFO')
     replies = iter([_local_reply('browser_snapshot'), _local_reply('browser_snapshot'), _local_reply(None)])
     sent = []
 
@@ -267,6 +268,9 @@ async def test_a_local_query_sends_each_old_snapshot_as_a_stub(monkeypatch):
     assert tool_results[0].startswith(so.ELIDED_RESULT_MARKER)
     assert tool_results[1].startswith('- Page URL: search')
     assert session.elided_results == 1 and session.usage['cached'] == 800 * 3
+    line = next(r.getMessage() for r in caplog.records if 'shortened an outdated' in r.getMessage())
+    assert line.startswith(f'Stage 1b: "Q" turn 3: shortened an outdated browser_snapshot result in the conversation '
+                           f'sent to {LOCAL_MODEL}')
 
 
 async def test_an_unparsable_tool_call_is_asked_again_without_changing_the_conversation(monkeypatch):
