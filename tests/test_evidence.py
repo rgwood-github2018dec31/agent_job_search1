@@ -153,3 +153,17 @@ def test_a_space_at_punctuation_does_not_hide_a_faithful_quote(quote):
               'Hybrid/In office: We are hybrid')
     assert evidence.find_quote(quote, source) is not None
     assert evidence.find_quote('This is a Canada-based, full-time temporary position', source) is None
+
+
+@pytest.mark.parametrize('quote', ['Hybrid', 'Remote (Canada)Hybrid', 'Full-time'])
+def test_a_quote_from_the_glued_header_card_is_found(quote):
+    '''Cortexa (job 4495835900): the header read 'Remote (Canada)HybridFull-time', and a faithful
+    'Hybrid' failed the word boundary before 'Full' (2026-12-02).'''
+    source = 'Vancouver, British Columbia, Canada\n- Remote (Canada)HybridFull-time$160,000 – $210,000 CAD / year'
+    assert evidence.find_quote(quote, source) is not None
+
+
+def test_a_case_join_keeps_word_boundaries_elsewhere():
+    assert evidence.find_quote('UK', 'Remote in Ukraine') is None
+    assert evidence.find_quote('LinkedIn', 'Apply on LinkedIn today') is not None
+    assert evidence.find_quote('Onsite', 'Hybrid or Remote') is None

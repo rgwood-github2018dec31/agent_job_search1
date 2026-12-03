@@ -55,14 +55,21 @@ _ELLIPSIS_RE = re.compile(r'\s*(?:…|\.{3,})\s*')
 # line of its own, so 'position**\n, with Remote' reads 'position , with Remote' where a faithful
 # quote has 'position, with Remote' (job 4457646614, 2026-10-30); 'Hybrid/ In office' vs 'Hybrid/In'.
 _SPACE_AT_PUNCTUATION_RE = re.compile(r' (?=[,.;:!?)\]/])|(?<=[/(\[]) ')
+# A lowercase letter run into an uppercase one: LinkedIn's header card joins its fields with no
+# separator ('Remote (Canada)HybridFull-time'), so a faithful 'Hybrid' failed the word boundary and
+# was rejected as a hallucination (job 4495835900, 2026-12-02). A space there, on both sides, makes
+# the join a boundary; 'LinkedIn' still matches itself as 'linked in'.
+_CASE_JOIN_RE = re.compile(r'(?<=[a-zß-ÿ])(?=[A-ZÀ-Þ])')
 _EDGE_CHARS = ' \t\n.,;:!?"\'()[]{}*-'
 
 
 def normalize_for_match(text: object) -> str:
     '''Fold what a faithful citation may legitimately differ in: case, width, whitespace, dash and
-    quote styles, Markdown markers, HTML entities (a model copied `&` as `&amp;`, 2026-10-30) and a
-    space at punctuation. Letters, digits and word order are left alone.'''
+    quote styles, Markdown markers, HTML entities (a model copied `&` as `&amp;`, 2026-10-30), a
+    space at punctuation and a lowercase-to-uppercase join. Letters, digits and word order are left
+    alone.'''
     folded = unicodedata.normalize('NFKC', html.unescape(str(text or ''))).translate(_DASHES).translate(_QUOTES)
+    folded = _CASE_JOIN_RE.sub(' ', folded)
     folded = _MARKDOWN_BOLD_RE.sub('', _MARKDOWN_LINE_MARKER_RE.sub('', folded))
     folded = _DASH_SEPARATOR_RE.sub(r'\1', folded)
     return _SPACE_AT_PUNCTUATION_RE.sub('', _WHITESPACE_RE.sub(' ', folded.casefold()).strip())

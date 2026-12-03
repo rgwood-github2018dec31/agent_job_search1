@@ -276,9 +276,11 @@ async def match_by_overlap(company: str, title: str, records: dict[str, AppliedO
                            f'on to Stage 2: {type(ex).__name__}: {ex}')
             continue
         changed = changed or not verdict.cached
-        logger.info(f'Company overlap: {company!r} ~ {key!r} ({", ".join(n for n, _ in overlapping)}): '
-                    f'{verdict.verdict} {verdict.confidence}/{ORGANIZATION_CONFIDENCE_MAX}'
-                    f'{" (cached)" if verdict.cached else ""} — {verdict.reasoning}')
+        # A cached verdict decides nothing new: DEBUG, or every card batch repeats it (2026-12-02).
+        logger.log(logging.DEBUG if verdict.cached else logging.INFO,
+                   f'Company overlap: {company!r} ~ {key!r} ({", ".join(n for n, _ in overlapping)}): '
+                   f'{verdict.verdict} {verdict.confidence}/{ORGANIZATION_CONFIDENCE_MAX}'
+                   f'{" (cached)" if verdict.cached else ""} — {verdict.reasoning}')
         if verdict.skips:
             skip = verdict
             break

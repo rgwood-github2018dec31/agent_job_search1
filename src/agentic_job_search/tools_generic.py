@@ -400,9 +400,10 @@ async def company_matches_applied(candidate: str, title: str = '') -> str | None
         if verdict is None:
             return None
         pdf = _applied_companies.get(verdict.key, '') or records[verdict.key].pdf
-        logger.info(f'company_matches_applied: {candidate!r} is {verdict.matched_name!r} of applied organization '
-                    f'{verdict.key!r} by the overlap model ({verdict.confidence}/{ORGANIZATION_CONFIDENCE_MAX}: '
-                    f'{verdict.reasoning}) -> {pdf}')
+        logger.log(logging.DEBUG if verdict.cached else logging.INFO,
+                   f'company_matches_applied: {candidate!r} is {verdict.matched_name!r} of applied organization '
+                   f'{verdict.key!r} by the overlap model ({verdict.confidence}/{ORGANIZATION_CONFIDENCE_MAX}: '
+                   f'{verdict.reasoning}) -> {pdf}')
         return pdf or None
     key, source = hit
     pdf = _applied_companies.get(key, '')
