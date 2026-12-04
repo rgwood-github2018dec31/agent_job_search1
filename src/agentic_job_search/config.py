@@ -539,7 +539,8 @@ MODEL_NAME_SCRAPER = 'qwen3.6:35b-mlx'
 SCRAPER_REMOTE_MODEL = OPENROUTER_MODEL_NAME_SCRAPER
 # The local model a salary string goes to when MODEL_NAME_SALARY's call fails (the user's choice,
 # 2026-12-04: remote first, local fallback). The Stage 1b model: Stage 2 runs after Stage 1b, so it
-# is usually still loaded, and it already answers structured calls reliably on this machine.
+# is usually still loaded, and it already answers structured calls reliably on this machine. A local
+# --scraper-model (SCRAPER_MODEL_OVERRIDE) replaces it for that run (salary.salary_local_fallback_model).
 MODEL_NAME_SALARY_LOCAL_FALLBACK = MODEL_NAME_SCRAPER
 # Run-scoped override for MODEL_NAME_SCRAPER (CLI --scraper-model, scripts/compare_scraper_models.py).
 # None keeps MODEL_NAME_SCRAPER. A local Ollama tag runs the same function-calling loop through

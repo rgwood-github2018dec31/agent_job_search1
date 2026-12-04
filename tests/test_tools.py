@@ -5202,6 +5202,32 @@ async def test_resolve_salary_falls_back_to_the_local_model(monkeypatch, tmp_pat
     assert salary._load_cache()[salary.cache_key('about €80,000 to €100,000, plus bonus')]['provider'] == 'ollama'
 
 
+@pytest.mark.parametrize('override, expected', [
+    (None, config.MODEL_NAME_SALARY_LOCAL_FALLBACK),
+    ('qwen4:35b-a3b-nvfp4', 'qwen4:35b-a3b-nvfp4'),
+    ('deepseek/deepseek-v4.1-flash-1017', config.MODEL_NAME_SALARY_LOCAL_FALLBACK),
+])
+async def test_resolve_salary_local_fallback_is_the_runs_local_scraper_model(monkeypatch, tmp_path, override, expected):
+    '''A local --scraper-model is the model Stage 1b left loaded; a remote one leaves the default.'''
+    monkeypatch.setattr(salary, 'SALARY_CACHE_PATH', tmp_path / 'salary_cache.yaml')
+    monkeypatch.setattr(salary, '_cache', None)
+    monkeypatch.setattr(config, 'SCRAPER_MODEL_OVERRIDE', override)
+    asked = []
+
+    async def _down(*args, **kwargs):
+        raise RuntimeError('tools_llm_remote_openrouter is not running')
+
+    async def _local(prompt, model=None, purpose_slug=None, **kwargs):
+        asked.append(model)
+        return ('{"kind": "range", "ranges": [{"minimum": 80000, "maximum": 100000, "currency": "EUR", '
+                '"period": "year", "quote": "€80,000 to €100,000"}]}')
+
+    monkeypatch.setattr(salary, 'chat_openrouter', _down)
+    monkeypatch.setattr(salary, 'generate_local', _local)
+    await salary.resolve_salary({'salary': 'about €80,000 to €100,000, plus bonus', 'description': ''})
+    assert asked == [expected]
+
+
 @pytest.mark.parametrize('text, currency, period', [
     ('CA$208,580–$273,770 annually', 'CAD', 'year'),
     ('90K EUR/yr - 110K EUR/yr', 'EUR', 'year'),
