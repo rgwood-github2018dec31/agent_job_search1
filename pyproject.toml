@@ -7,8 +7,7 @@ requires-python = ">=3.14"
 dependencies = [
     "claude-agent-sdk>=0.2.139",
     "requests>=2.34",
-    # held back from 7.x (2026-11-12 dep sweep): major bump unverified against PDF-parsing paths
-    "pypdf>=6.16.1,<7",
+    "pypdf>=7.2.0",
     "pyyaml>=6.0",
     "rich>=15.0",
     "utils-tools-n-agents-common",
