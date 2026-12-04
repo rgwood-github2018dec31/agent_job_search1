@@ -101,6 +101,7 @@ LLM_LOCAL_PURPOSE_SHADOW = 'shadow-compare'
 LLM_LOCAL_PURPOSE_PDF_OCR = 'pdf-ocr'
 LLM_LOCAL_PURPOSE_PDF_CATEGORIZE = 'pdf-categorize'
 LLM_LOCAL_PURPOSE_SCRAPER = 'linkedin-scraper'
+LLM_LOCAL_PURPOSE_SALARY = 'salary-parse'
 # Context window (num_ctx, which tools_llm_local's generate and chat require since 2026-11-26) of every
 # generate_local call: the smallest one asked for. Ollama reserves memory for the whole window at load and
 # reloads a model asked for another window, so triage, rating, shadow and the scripts ask for this one window,
@@ -160,6 +161,14 @@ LLM_MCP_SINGLE_TURN_TIMEOUT_SECONDS = 180.0
 
 # Stage 1 (discovery) configuration
 MAX_SEARCH_QUERIES = 6  # hard cap; every query costs one LinkedIn search per configured region
+# Search Query Yield (search_query_yield.py, 2026-12-04): a query whose listings were new to the run
+# in less than this share, over its recorded runs, is named to Stage 1a as one to replace. Over
+# 2026-11-20..12-04 the seniority variants of "AI Engineer" ran at ~10-30%, the first query at 100%
+# and "Principal Data Scientist" at ~85%.
+SEARCH_QUERY_LOW_YIELD_SHARE = 0.3
+# Runs a query needs on record before its share is judged, and runs kept per query.
+SEARCH_QUERY_YIELD_MIN_RUNS = 2
+SEARCH_QUERY_YIELD_HISTORY_RUNS = 10
 # Turn budget PER QUERY. Each check_and_record_job / queue_candidate call burns a turn, so a
 # budget shared across all queries silently starves the later ones (see run_scraper).
 #
@@ -224,6 +233,18 @@ SCRAPER_STEP_ARG_MAX_CHARS = 60
 # clicks, taking the whole first page costs nothing extra in account exposure — the cap is just a
 # sanity bound on how many check_and_record_job turns one search can burn.
 SCRAPER_MAX_LISTINGS_PER_SEARCH = 25
+
+# Read Results Page 2 (2026-12-04, the user's choice): a search whose page 1 added fewer than this
+# many listings not already seen earlier in the run reads page 2 too. Over 2026-11-20..12-04 every
+# query after the first mostly re-listed the first query's page 1 (typically 6-15 of 50 new to the
+# run), because LinkedIn ranks the same cards first for "Staff/Senior/Principal AI Engineer".
+SCRAPER_PAGE_2_MIN_NEW_LISTINGS = 10
+# Pages read per search at most. Each extra page is one more click on the account.
+SCRAPER_MAX_PAGES_PER_SEARCH = 2
+# Seconds to wait after the page-2 click before the harvest reads the page, drawn from the range.
+SCRAPER_PAGE_TURN_WAIT_SECONDS = (2.5, 4.5)
+# A page-2 harvest sharing more than this share of its cards with page 1 did not turn the page.
+SCRAPER_PAGE_2_MAX_SHARED_SHARE = 0.5
 
 # Below this many listings, a query is retried rather than recorded as a real result.
 #
@@ -516,6 +537,10 @@ MODEL_NAME_SCRAPER = 'qwen3.6:35b-mlx'
 # model is not available at run start (Preflight Local Model), and for each query the local loop
 # failed. Its reasons are the DeepSeek paragraph above (~$0.06 per query, against Haiku's fallback).
 SCRAPER_REMOTE_MODEL = OPENROUTER_MODEL_NAME_SCRAPER
+# The local model a salary string goes to when MODEL_NAME_SALARY's call fails (the user's choice,
+# 2026-12-04: remote first, local fallback). The Stage 1b model: Stage 2 runs after Stage 1b, so it
+# is usually still loaded, and it already answers structured calls reliably on this machine.
+MODEL_NAME_SALARY_LOCAL_FALLBACK = MODEL_NAME_SCRAPER
 # Run-scoped override for MODEL_NAME_SCRAPER (CLI --scraper-model, scripts/compare_scraper_models.py).
 # None keeps MODEL_NAME_SCRAPER. A local Ollama tag runs the same function-calling loop through
 # tools_llm_local instead of OpenRouter (2026-11-24, to compare local models on Stage 1b, the

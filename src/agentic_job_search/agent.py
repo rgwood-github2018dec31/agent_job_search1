@@ -67,6 +67,7 @@ from agentic_job_search import (
     organization_search,
     rating_inputs,
     scrape_openrouter,
+    search_query_yield,
     shadow,
     system_sleep,
     tool_server,
@@ -210,8 +211,10 @@ from agentic_job_search.linkedin_signed_out import (
 )
 from agentic_job_search.location import classify_location, is_eu_member, location_token_matches
 from agentic_job_search.salary import (
+    CURRENCY_SOURCE_LLM,
+    CURRENCY_SOURCE_LOCATION,
     SALARY_KIND_ABSENT,
-    count_ranges,
+    bounds_cover_the_text,
     resolve_salary,
     salary_digits_are_in_the_source,
     salary_facts_of,
@@ -740,6 +743,14 @@ If a harvest reports an error or zero jobs while the page visibly shows results,
 changed the markup: **call report_problem and stop**. Do not fall back to clicking the list. Do not
 navigate to individual job pages — a separate evaluation agent visits them later.
 
+### Step 6 — page 2, only when record_listings asks for it
+
+When page 1 added few listings this run has not already seen, record_listings says so and asks for
+page 2 of the same search. Then call **open_next_results_page** (no arguments: the system clicks the
+"Page 2" button below the results for you), then **harvest_listings**, then **record_listings**.
+Change no filter and do not navigate. Never click the page buttons yourself, and never open page 2
+unless record_listings asked for it.
+
 ### If you do not have real data, say so — that is a success, not a failure
 
 You are never required to produce data you did not actually see. If a call fails, a result is
@@ -1048,7 +1059,16 @@ def build_query_generation_instructions() -> str:
         'so they must be the highest-yield titles, not an exhaustive list of variations.',
         'The jobs I have applied to are the strongest signal of what I want: cover the title space '
         'they occupy, and include adjacent titles likely to surface similar roles I have not seen yet.',
+        'Make every query a DIFFERENT role family (for example LLM / generative AI, agentic systems, '
+        'applied ML, ML platform, data science), never the same title at another seniority level: '
+        'LinkedIn ranks the same jobs first for "Staff AI Engineer", "Senior AI Engineer" and '
+        '"Principal AI Engineer", so those searches return the same results.',
     ]
+    if low := search_query_yield.low_yield_queries():
+        lines.append(
+            'These recent queries mostly returned jobs another query had already returned (share of '
+            'their results that were new): ' + ', '.join(f'"{q}" {share:.0%}' for q, share in low.items())
+            + '. Do not use them or close variants of them; choose different role families instead.')
     preferred = preferences.preferred_titles_note()
     if preferred:
         lines.append(preferred)
@@ -2705,6 +2725,24 @@ async def _run_scraper_queries(run_pass: Callable[[str], Awaitable[int | None]],
     )
 
 
+def record_query_yield(queries: list[str]) -> None:
+    '''Log what each query added that no earlier query of the run had, against its earlier runs,
+    and keep it in run_dir/search_query_yield.yaml for Stage 1a (Search Query Yield, 2026-12-04).'''
+    per_query = {}
+    for query in queries:
+        seen = tools_module._queries_searched.get(query)
+        counts = tools_module._check_status_per_query.get(query) or {}
+        checked = sum(counts.values())
+        if not isinstance(seen, int) or not checked:
+            continue
+        per_query[query] = (checked, seen, counts.get('new', 0))
+        before = search_query_yield.previous_share(query)
+        logger.info(f'Stage 1b yield: "{query}" — {seen} of {checked} listing(s) new to this run '
+                    f'({seen / checked:.0%}), {counts.get("new", 0)} new to the pipeline'
+                    + (f'; {before:.0%} over its earlier runs' if before is not None else '; first run on record'))
+    search_query_yield.record_run(per_query)
+
+
 # --job-and-company-pages-via: how Stage 2 reads job and company pages this run (LINKEDIN_PAGE_READERS), set once in main().
 _job_and_company_pages_via = LINKEDIN_PAGE_READER_DEFAULT
 # The read-ahead of this run's job pages (Exa fetches or signed-out pages), started before Stage 1b
@@ -3557,6 +3595,8 @@ def format_extract_text(candidate: dict, extract: dict) -> str:
     salary_facts = salary_facts_of(extract)
     if salary_facts['text']:
         lines.append(f"Salary: {salary_facts['text']}")
+    if currency_note := salary_currency_note(salary_facts):
+        lines.append(f'Salary currency: {currency_note}')
     if (structure := _SALARY_STRUCTURE_NOTE_BY_KIND.get(salary_facts['kind'])):
         lines.append(f'Salary structure: {structure}')
     if (on_target := salary_meets_target(extract)) is not None:
@@ -4312,7 +4352,7 @@ def salary_meets_target(extract: dict) -> bool | None:
     if (
         facts['kind'] != 'range' or facts['period'] != 'year'
         or facts['currency'] != currency or facts['maximum'] is None
-        or count_ranges(facts['text']) > 1 or _NOT_BASE_PAY_RE.search(facts['text'])
+        or not bounds_cover_the_text(facts) or _NOT_BASE_PAY_RE.search(facts['text'])
     ):
         return None
     return facts['maximum'] >= amount
@@ -4641,6 +4681,17 @@ _SALARY_LINE_SUFFIX_BY_KIND = {
     'single': ' (single figure, no range)',
     'unclassified': ' (could not be read as a pay range)',
 }
+# Said after the figure when the posting did not name the currency (Classify Salary, 2026-12-04).
+_SALARY_CURRENCY_NOTE_BY_SOURCE = {
+    CURRENCY_SOURCE_LOCATION: '{currency} from the posting location',
+    CURRENCY_SOURCE_LLM: '{currency} as read by the model',
+}
+
+
+def salary_currency_note(facts: dict) -> str:
+    '''"CAD from the posting location", or '' when the posting named its currency.'''
+    template = _SALARY_CURRENCY_NOTE_BY_SOURCE.get(facts.get('currency_source') or '')
+    return template.format(currency=facts['currency']) if template and facts.get('currency') else ''
 
 
 _THOUSAND = 1000
@@ -4707,6 +4758,8 @@ def format_salary_line(extract: dict) -> str:
             return f'💰 Model estimate: {format_salary_estimate(estimate)}'
         return ''
     text = snippet(facts['text'], NOTIFICATION_SALARY_MAX_CHARS)
+    if currency_note := salary_currency_note(facts):
+        text = f'{text} ({currency_note})'
     if conversion := format_salary_conversion(extract.get('salary_conversion')):
         text = f'{text} {conversion}'
     return f"💰 {text}{_SALARY_LINE_SUFFIX_BY_KIND.get(facts['kind'], '')}"
@@ -4751,7 +4804,8 @@ async def resolve_pay_display(
     facts = salary_facts_of(extract)
     conversion = None
     if facts['source'] != 'unverified':
-        conversion = fx.convert_bounds(facts['minimum'], facts['maximum'], facts['currency'], facts['text'])
+        conversion = fx.convert_bounds(facts['minimum'], facts['maximum'], facts['currency'],
+                                       bounds_cover_the_text(facts))
     extract['salary_conversion'] = conversion
     estimate = None
     if SALARY_ESTIMATE_ENABLED and facts['kind'] == 'absent':
@@ -5126,7 +5180,7 @@ async def resolve_extract_fields(extract: dict, salary_stats: dict) -> tuple[str
     # every string for free; only one they cannot read reaches a model, and then only
     # once ever, cached) so the sync consumers -- the warning, the notification line, the
     # extract text -- all read ONE reading instead of each deriving its own.
-    extract['salary_facts'] = await resolve_salary(extract, salary_stats)
+    extract['salary_facts'] = await resolve_salary(extract, salary_stats, geography.get('countries') or ())
     return raw_residency_scope, geography
 
 
@@ -5164,6 +5218,8 @@ def format_extract_signal(extract: dict, raw_residency_scope: str) -> str:
         parts.append(
             f"salary={extract.get('salary')!r}->kind={facts['kind']} currency={facts['currency']!r} "
             f"period={facts['period']!r} salary_source={facts['source']}"
+            + (f" currency_source={facts.get('currency_source')}" if facts.get('currency_source') else '')
+            + (f" ranges={len(facts.get('ranges') or [])}" if len(facts.get('ranges') or []) > 1 else '')
         )
     return ' '.join(parts) or '(every field empty)'
 
@@ -6267,6 +6323,7 @@ def _reset_run_state() -> None:
     tools_module._distinct_listing_ids = set()
     tools_module._search_ids = {}
     tools_module._search_reports = []
+    tools_module._page_yields = []
     tools_module._ui_alerts = list(_startup_ui_alerts)
     location.reset_countries_seen()
     fx.reset_run_state()
@@ -6388,6 +6445,9 @@ async def run_non_interactive(browser_mode: str = 'headless', audit: bool = Fals
         if _prefetcher is not None:
             _prefetcher.start()
         await run_stage_1b(browser.port, playwright_mcp, queries, stage_stats['scraping'], browser=browser)
+        # Here, not in run_stage_1b: scripts/compare_scraper_models.py runs Stage 1b too, and its
+        # comparisons must not enter the history Stage 1a reads.
+        record_query_yield(queries)
 
         candidates = tools_module._candidates
         candidates_per_query = tools_module._candidates_per_query

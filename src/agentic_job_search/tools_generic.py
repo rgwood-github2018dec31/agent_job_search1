@@ -51,6 +51,7 @@ from agentic_job_search.config import (
     SCRAPER_DATE_POSTED_SECONDS,
     SCRAPER_EXPERIENCE_LABEL,
     SCRAPER_MAX_LISTINGS_PER_SEARCH,
+    SCRAPER_PAGE_2_MIN_NEW_LISTINGS,
     SECONDS_PER_MINUTE,
     UI_BLOCK_SIGNATURES,
     UI_CHIP_CHOSEN_VALUES,
@@ -171,6 +172,9 @@ _distinct_listing_ids: set[str] = set()                      # run-global distin
 _search_ids: dict[tuple[str, str], set[str]] = {}            # (query, region) -> harvested job ids
 # One record per search: region, result count, contract verdict. Feeds the audit log and funnel.
 _search_reports: list[dict] = []
+# One record per results page recorded: query, region, page number and how many of its listings
+# were new to the run (Read Results Page 2). Feeds the audit log.
+_page_yields: list[dict] = []
 # Contract/blocking problems found this run, surfaced in the audit log and the Telegram summary.
 _ui_alerts: list[dict] = []
 # Per-query Stage 1b cost/iterations, so a scraper regression is attributable to a query rather
@@ -1672,6 +1676,10 @@ def write_run_audit_log(
     if overlaps := funnel.get('region_overlap'):
         lines.append('- Region overlap per query (1.0 = the location filter did nothing): '
                      + ', '.join(f'{q} {v:.0%}' for q, v in overlaps.items()))
+    if _page_yields:
+        lines.append('- Listings new to the run per results page (page 2 is read when page 1 adds fewer '
+                     f'than {SCRAPER_PAGE_2_MIN_NEW_LISTINGS}): ' + ', '.join(
+                         f'`{y["query"]}` / {y["region"]} p{y["page"]}: {y["new_to_run"]}' for y in _page_yields))
     for report in _search_reports:
         status = 'ok'
         if report.get('blocked'):
@@ -2251,6 +2259,11 @@ async def do_queue_candidate(
         record['outcome'] = 'queued'
     logger.debug(f'queue_candidate: {company} — {title} [{site}/{job_id}, query={query!r}]')
     return {'content': [{'type': 'text', 'text': f'Queued: {company} — {title}'}]}
+
+
+def record_page_yield(query: str, region: str, page: int, new_to_run: int) -> None:
+    '''Note how many listings of one recorded results page were new to the run.'''
+    _page_yields.append({'query': query, 'region': region, 'page': page, 'new_to_run': new_to_run})
 
 
 async def do_record_listings(jobs: list[dict], query: str | None = None) -> str:

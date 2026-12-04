@@ -30,7 +30,6 @@ from agentic_job_search.config import (
     SALARY_CONVERSION_SIGNIFICANT_FIGURES,
 )
 from agentic_job_search.preferences import RUN_DIR
-from agentic_job_search.salary import count_ranges, currencies_named
 from agentic_job_search.text_budget import snippet
 
 logger = logging.getLogger(__name__)
@@ -183,7 +182,8 @@ def amount_for_comparison(amount: float | None, currency: str, to_currency: str)
     choice, and it left a EUR estimate with no figure to compare (job 4487361414, 2026-11-07), so
     the rater's pay guess stayed beside an estimate that reached the target. Only for the target
     currency the rate table is kept in (`convert_to`), so asking never refetches the table for
-    another base. Its one use is estimate_meets_target, which can only DROP a rater bullet.
+    another base. Used by estimate_meets_target, which can only DROP a rater bullet, and by
+    salary.widest_span to put ranges in several currencies on one scale.
     """
     conversion = preferences.salary_conversion()
     if conversion is None or conversion[0] != to_currency or not currency or not _usable_bound(amount):
@@ -197,14 +197,15 @@ def amount_for_comparison(amount: float | None, currency: str, to_currency: str)
 
 
 def convert_bounds(
-    minimum: float | None, maximum: float | None, currency: str, text: str = ''
+    minimum: float | None, maximum: float | None, currency: str, covers_whole_text: bool = True
 ) -> dict[str, Any] | None:
     """The bounds in the user's conversion currency, or None when no conversion should be shown.
 
     None — never a guess — when: no conversion preference is set; the currency is unresolved (a
-    bare '$') or one the user keeps as written; a bound is missing or implausible; `text` states
-    several ranges or names several currencies, so the bounds do not speak for the whole string;
-    or there is no rate. The pay period is left alone: an hourly rate converts to an hourly rate.
+    bare '$' the location could not decide) or one the user keeps as written; a bound is missing or
+    implausible; the bounds do not speak for the whole salary string (`covers_whole_text` False:
+    an older reading of a string stating several ranges or currencies,
+    `salary.bounds_cover_the_text`); or there is no rate. The pay period is left alone: an hourly rate converts to an hourly rate.
     """
     conversion = preferences.salary_conversion()
     if conversion is None:
@@ -217,7 +218,7 @@ def convert_bounds(
         return None
     if minimum is not None and maximum is not None and minimum > maximum:
         return None
-    if count_ranges(text) > 1 or len(currencies_named(text)) > 1:
+    if not covers_whole_text:
         return None
 
     rates = rates_for(convert_to)

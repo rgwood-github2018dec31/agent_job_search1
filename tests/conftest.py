@@ -26,6 +26,7 @@ from agentic_job_search import (
     salary,
     salary_estimate,
     scrape_openrouter,
+    search_query_yield,
     triage,
     web_search,
 )
@@ -324,6 +325,16 @@ def _fixed_preferences(monkeypatch):
     # whether an earlier test happened to touch the same blacklist entry.
     monkeypatch.setattr(preferences, '_warned_blacklist_entries', set())
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_page_two_pacing_or_real_yield_history(monkeypatch, tmp_path):
+    '''Read Results Page 2 waits like a person, and Search Query Yield reads and writes run_dir:
+    neither may happen in a unit test.'''
+    monkeypatch.setattr(scrape_openrouter, 'SCRAPER_INTER_ACTION_DELAY_SECONDS', (0.0, 0.0))
+    monkeypatch.setattr(scrape_openrouter, 'SCRAPER_PAGE_TURN_WAIT_SECONDS', (0.0, 0.0))
+    monkeypatch.setattr(search_query_yield, 'SEARCH_QUERY_YIELD_PATH', tmp_path / 'search_query_yield.yaml')
+    monkeypatch.setattr(tools, '_page_yields', [])
 
 
 @pytest.fixture(autouse=True)

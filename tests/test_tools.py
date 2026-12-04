@@ -31,6 +31,7 @@ from agentic_job_search import (
     salary,
     salary_estimate,
     scrape_openrouter,
+    search_query_yield,
     system_sleep,
     text_budget,
     triage,
@@ -5036,34 +5037,30 @@ def test_build_deterministic_warnings_flags_salary_text_with_no_figure():
 
 @pytest.mark.parametrize('text, kind, minimum, maximum', [
     # Complete ranges, in the shapes postings actually write them.
-    ('CA$208,580–$273,770 annually (typical hiring range; plus bonus and equity eligibility)',
-     'range', 208580, 273770),
+    ('CA$208,580–$273,770 annually', 'range', 208580, 273770),
     ('$190K/yr - $300K/yr', 'range', 190000, 300000),
     ('90K EUR/yr - 110K EUR/yr', 'range', 90000, 110000),
-    ('zł392,000 – zł588,000 (annualized base salary)', 'range', 392000, 588000),
+    ('zł392,000 – zł588,000', 'range', 392000, 588000),
     ('60-75K', 'range', 60000, 75000),
-    ('€700-€900/day (DOE)', 'range', 700, 900),
-    ('513,000 kr—684,000 kr SEK (Remote Sweden)', 'range', 513000, 684000),
+    ('€700-€900/day', 'range', 700, 900),
+    ('$104,000—$144,000 CAD base salary', 'range', 104000, 144000),
+    ('$101,200 - $136,900 CAD per annum', 'range', 101200, 136900),
+    ('45.000 - 55.000 €', 'range', 45000, 55000),
+    ('€53,000.00/yr - €72,000.00/yr', 'range', 53000, 72000),
+    ('$80,000–$130,000/year (USD)', 'range', 80000, 130000),
     # One-ended: the whole point. Each states a real figure and no second bound.
-    ('Up to €50k (dependent on experience)', 'ceiling_only', None, 50000),
+    ('Up to €50k', 'ceiling_only', None, 50000),
     ('Under $40/hr', 'ceiling_only', None, 40),
-    ('Daily rate up to 600€', 'ceiling_only', None, 600),
     ('Up to CA$70/hr', 'ceiling_only', None, 70),
-    # The ceiling is the amount the marker introduces, not the largest number in the string.
-    ('Up to €135,000 Base + Bonus (c.€150,000 OTE)', 'ceiling_only', None, 135000),
-    ('Minimum €65,000/year (overpayment possible depending on qualifications)', 'floor_only', 65000, None),
-    ('Competitive salary starting from €70K gross annually, depending on skills and experience',
-     'floor_only', 70000, None),
-    ('$30+ USD per hour, with bonus rates available on some projects', 'floor_only', 30, None),
-    ('Min. 32,640 PLN gross per month + performance-based variable pay', 'floor_only', 32640, None),
+    ('Minimum €65,000/year', 'floor_only', 65000, None),
+    ('From €70K gross annually', 'floor_only', 70000, None),
+    ('$30+ USD per hour', 'floor_only', 30, None),
     # A lone figure is not a range either.
     ('€110,000', 'single', 110000, 110000),
     ('$100/hr', 'single', 100, 100),
     ('$46.50/hour', 'single', 46.5, 46.5),
     ('CAD 220,000', 'single', 220000, 220000),
-    # Base ahead of bonus and OTE: the base is the salary (2026-10-20, Harnham).
-    ('€135,000 base + €15,000 bonus (OTE €150,000) per year', 'single', 135000, 135000),
-    ('£90k basic salary plus 20% bonus', 'single', 90000, 90000),
+    ('EUR 5,014.30 gross/month', 'single', 5014.3, 5014.3),
     # No figure stated. These are the 2026-09-15 lesson and must keep reading as absent.
     ('', 'absent', None, None),
     ('Not specified', 'absent', None, None),
@@ -5082,6 +5079,127 @@ def test_classify_salary_reads_the_structure_of_a_pay_string(text, kind, minimum
     assert facts['maximum'] == maximum
     assert facts['text'] == text.strip(), 'the string is carried through as written'
     assert facts['source'] == 'deterministic', 'no rule-answerable string may cost a model call'
+
+
+@pytest.mark.parametrize('text', [
+    # Each has a readable figure AND something the grammar does not know. The old rules read the
+    # figure out of the middle; the strict grammar reads only a whole string (2026-12-04), so the
+    # model reads these, once each, cached.
+    'CA$208,580–$273,770 annually (typical hiring range; plus bonus and equity eligibility)',
+    'zł392,000 – zł588,000 (annualized base salary)',
+    '€700-€900/day (DOE)',
+    '513,000 kr—684,000 kr SEK (Remote Sweden)',
+    'Up to €50k (dependent on experience)',
+    'Daily rate up to 600€',
+    'Up to €135,000 Base + Bonus (c.€150,000 OTE)',
+    'Competitive salary starting from €70K gross annually, depending on skills and experience',
+    'Min. 32,640 PLN gross per month + performance-based variable pay',
+    '€135,000 base + €15,000 bonus (OTE €150,000) per year',
+    # Two ranges in two currencies: read anywhere, the first range alone stood for both.
+    'US: $190,000 to $280,500 USD; Canada: 220,000 to 260,000 CAD',
+    '$8,000–$12,000 per month B2B; company equity',
+    # An inverted range is not a range.
+    '€95,000 - €80,000',
+])
+def test_classify_salary_leaves_any_string_the_grammar_cannot_read_whole_to_the_model(text):
+    assert salary.classify_salary(text)['kind'] == 'unclassified'
+
+
+@pytest.mark.parametrize('salary_text, location_text, countries, currency, source', [
+    ('$240.00/hr - $280.00/hr', 'Canada (Remote)', ['Canada'], 'CAD', 'location'),
+    ('$190K/yr - $300K/yr', 'San Francisco, CA', ['United States'], 'USD', 'location'),
+    ('60-75K', 'Madrid, Spain', ['Spain'], 'EUR', 'location'),
+    ('450 000 - 550 000 kr per year', 'Stockholm, Sweden', ['Sweden'], 'SEK', 'location'),
+    ('€90,000-€120,000', 'Canada (Remote)', ['Canada'], 'EUR', 'stated'),
+    # The anchor (first) country decides, as for residency pinning.
+    ('$190,000 - $280,500', 'Canada (Remote within the US and Canada)', ['Canada', 'United States'], 'CAD', 'location'),
+    ('5200-7800 per month', 'European Union (Remote)', [], 'EUR', 'location'),
+])
+async def test_resolve_salary_takes_an_unnamed_currency_from_the_posting_location(
+        monkeypatch, salary_text, location_text, countries, currency, source):
+    '''The user's rule (2026-12-04): a figure with no currency, or a bare '$'/'kr' the location's
+    currency is written with, is in the location's currency. No model call.'''
+    async def _boom(*args, **kwargs):
+        raise AssertionError('the location decides this; no model may be asked')
+
+    monkeypatch.setattr(salary, 'chat_openrouter', _boom)
+    facts = await salary.resolve_salary({'salary': salary_text, 'location': location_text}, countries=countries)
+    assert (facts['currency'], facts['currency_source']) == (currency, source)
+    assert all(r['currency'] == currency for r in facts['ranges'])
+
+
+async def test_resolve_salary_asks_the_model_about_a_dollar_where_the_location_has_none(monkeypatch, tmp_path):
+    '''A '$' in Spain is not the euro: the model reads it with the location, labelled as its reading.'''
+    monkeypatch.setattr(salary, 'SALARY_CACHE_PATH', tmp_path / 'salary_cache.yaml')
+    monkeypatch.setattr(salary, '_cache', None)
+    prompts = []
+
+    async def _fake(prompt, model=None):
+        prompts.append(prompt)
+        return chat_reply('{"kind": "single", "ranges": [{"minimum": 100, "maximum": 100, "currency": "USD", '
+                          '"period": "hour", "quote": "$100/hr"}]}', 0.0)
+
+    monkeypatch.setattr(salary, 'chat_openrouter', _fake)
+    facts = await salary.resolve_salary({'salary': '$100/hr', 'location': 'Madrid, Spain'}, countries=['Spain'])
+    assert (facts['currency'], facts['currency_source']) == ('USD', 'llm')
+    assert 'Posting location: "Madrid, Spain"' in prompts[0]
+
+
+async def test_resolve_salary_reads_several_ranges_as_their_widest_span(monkeypatch, tmp_path):
+    '''The user's rule (2026-12-04): several ranges read as the lowest minimum to the highest
+    maximum, put in the conversion currency when they are in several; every range is kept.'''
+    monkeypatch.setattr(salary, 'SALARY_CACHE_PATH', tmp_path / 'salary_cache.yaml')
+    monkeypatch.setattr(salary, '_cache', None)
+    monkeypatch.setattr(salary.preferences, 'salary_conversion', lambda: ('CAD', frozenset({'CAD'})))
+    rates = {'USD': 0.5}   # quote units per one CAD, so 1 USD = 2 CAD here
+    monkeypatch.setattr(salary.fx, 'amount_for_comparison',
+                        lambda amount, currency, to: amount if currency == to else amount / rates[currency])
+    text = 'US: $190,000 to $280,500 USD; Canada: 220,000 to 260,000 CAD'
+
+    async def _fake(prompt, model=None):
+        return chat_reply('{"kind": "range", "ranges": ['
+                          '{"minimum": 190000, "maximum": 280500, "currency": "USD", "period": "year", '
+                          '"applies_to": "US", "quote": "$190,000 to $280,500 USD"},'
+                          '{"minimum": 220000, "maximum": 260000, "currency": "CAD", "period": "year", '
+                          '"applies_to": "Canada", "quote": "220,000 to 260,000 CAD"}]}', 0.0)
+
+    monkeypatch.setattr(salary, 'chat_openrouter', _fake)
+    facts = await salary.resolve_salary({'salary': text, 'location': 'Canada (Remote)'}, countries=['Canada'])
+    assert facts['kind'] == 'range'
+    assert (facts['minimum'], facts['maximum'], facts['currency']) == (220000, 561000, 'CAD')
+    assert [r['applies_to'] for r in facts['ranges']] == ['US', 'Canada']
+    assert facts['currency_source'] == 'stated'
+    assert salary.bounds_cover_the_text(facts)
+
+
+def test_widest_span_keeps_the_first_range_without_a_rate(monkeypatch, caplog):
+    '''Fewer figures, never a sum of unlike ones.'''
+    monkeypatch.setattr(salary.preferences, 'salary_conversion', lambda: ('CAD', frozenset({'CAD'})))
+    monkeypatch.setattr(salary.fx, 'amount_for_comparison', lambda amount, currency, to: None)
+    ranges = [salary._range_entry(190000, 280500, 'USD', 'year'), salary._range_entry(220000, 260000, 'CAD', 'year')]
+    assert salary.widest_span(ranges, 'two ranges') == {
+        'minimum': 190000, 'maximum': 280500, 'currency': 'USD', 'period': 'year'}
+    assert any('first range stands' in r.message and r.levelname == 'WARNING' for r in caplog.records)
+
+
+async def test_resolve_salary_falls_back_to_the_local_model(monkeypatch, tmp_path):
+    '''The user's choice (2026-12-04): remote first, then the local model.'''
+    monkeypatch.setattr(salary, 'SALARY_CACHE_PATH', tmp_path / 'salary_cache.yaml')
+    monkeypatch.setattr(salary, '_cache', None)
+
+    async def _down(*args, **kwargs):
+        raise RuntimeError('tools_llm_remote_openrouter is not running')
+
+    async def _local(prompt, model=None, purpose_slug=None, **kwargs):
+        assert purpose_slug == salary.LLM_LOCAL_PURPOSE_SALARY
+        return ('{"kind": "range", "ranges": [{"minimum": 80000, "maximum": 100000, "currency": "EUR", '
+                '"period": "year", "quote": "€80,000 to €100,000"}]}')
+
+    monkeypatch.setattr(salary, 'chat_openrouter', _down)
+    monkeypatch.setattr(salary, 'generate_local', _local)
+    facts = await salary.resolve_salary({'salary': 'about €80,000 to €100,000, plus bonus', 'description': ''})
+    assert (facts['kind'], facts['minimum'], facts['maximum'], facts['source']) == ('range', 80000, 100000, 'llm')
+    assert salary._load_cache()[salary.cache_key('about €80,000 to €100,000, plus bonus')]['provider'] == 'ollama'
 
 
 @pytest.mark.parametrize('text, currency, period', [
@@ -5115,8 +5233,8 @@ async def test_resolve_salary_escalates_only_what_the_rules_cannot_read(monkeypa
 
     async def _fake(prompt, model=None):
         calls.append(prompt)
-        return chat_reply('{"kind": "single", "minimum": 5014.3, "maximum": null, '
-                '"currency": "EUR", "period": "month", "quote": "EUR 5,014.30 gross/month"}', 0.000123)
+        return chat_reply('{"kind": "single", "ranges": [{"minimum": 5014.3, "maximum": null, '
+                '"currency": "EUR", "period": "month", "quote": "EUR 5,014.30 gross/month"}]}', 0.000123)
 
     monkeypatch.setattr(salary, 'chat_openrouter', _fake)
     extract = {'salary': 'EUR 5,014.30 gross/month (full-time 40h/week, 14 times per year)',
@@ -5153,7 +5271,7 @@ async def test_resolve_salary_fails_toward_saying_less_when_the_server_is_down(m
 async def test_resolve_salary_never_upgrades_a_partial_to_a_range(monkeypatch):
     '''A model that labels something `range` without two numbers is downgraded, not trusted.'''
     async def _fake(prompt, model=None):
-        return chat_reply('{"kind": "range", "minimum": 70000, "maximum": null, "currency": "EUR"}', 0.0)
+        return chat_reply('{"kind": "range", "ranges": [{"minimum": 70000, "maximum": null, "currency": "EUR"}]}', 0.0)
 
     monkeypatch.setattr(salary, 'chat_openrouter', _fake)
     facts = await salary.resolve_salary({'salary': 'attractive package, six figures', 'description': ''})
@@ -5166,8 +5284,8 @@ async def test_resolve_salary_shows_the_model_the_compensation_lines_when_the_fi
 
     async def _fake(prompt, model=None):
         prompts.append(prompt)
-        return chat_reply('{"kind": "range", "minimum": 180000, "maximum": 220000, "currency": "CAD", '
-                          '"quote": "CAD 180,000 - 220,000"}', 0.0)
+        return chat_reply('{"kind": "range", "ranges": [{"minimum": 180000, "maximum": 220000, "currency": "CAD", '
+                          '"quote": "CAD 180,000 - 220,000"}]}', 0.0)
 
     monkeypatch.setattr(salary, 'chat_openrouter', _fake)
     extract = {
@@ -5182,11 +5300,14 @@ async def test_resolve_salary_shows_the_model_the_compensation_lines_when_the_fi
 
 
 @pytest.mark.parametrize('reply, why', [
-    ('{"kind": "range", "minimum": 90000, "maximum": 120000, "currency": "EUR", "quote": "EUR 90,000 - 120,000"}',
-     'the cited words are not in the text'),
-    ('{"kind": "range", "minimum": 90000, "maximum": 120000, "currency": "EUR", "quote": "between 80 and 100k EUR"}',
-     'the bounds are not amounts the cited words state'),
-    ('{"kind": "range", "minimum": 80000, "maximum": 100000, "currency": "EUR"}', 'nothing was cited'),
+    ('{"kind": "range", "ranges": [{"minimum": 90000, "maximum": 120000, "currency": "EUR", '
+     '"quote": "EUR 90,000 - 120,000"}]}', 'the cited words are not in the text'),
+    ('{"kind": "range", "ranges": [{"minimum": 90000, "maximum": 120000, "currency": "EUR", '
+     '"quote": "between 80 and 100k EUR"}]}', 'the bounds are not amounts the cited words state'),
+    ('{"kind": "range", "ranges": [{"minimum": 80000, "maximum": 100000, "currency": "EUR"}]}', 'nothing was cited'),
+    ('{"kind": "range", "ranges": [{"minimum": 80000, "maximum": 100000, "currency": "EUR", '
+     '"quote": "between 80 and 100k EUR"}, {"minimum": 90000, "maximum": 120000, "currency": "EUR", '
+     '"quote": "EUR 90,000 - 120,000"}]}', 'one of two ranges is not in the text'),
 ])
 async def test_resolve_salary_rejects_bounds_the_text_does_not_state(monkeypatch, reply, why):
     '''Verify Source Reference: the classifier's bounds stand only on words found in its input.'''
@@ -5345,6 +5466,22 @@ def test_format_job_notification_says_why_a_salary_line_is_partial(salary_text, 
     message = agent.format_job_notification(
         _make_candidate(), _make_extract(salary=salary_text), 4, [], [])
     assert f'💰 {salary_text} {gloss}' in message
+
+
+def test_the_salary_line_and_the_rater_say_a_currency_came_from_the_location():
+    """A '$' on a Canadian posting reads as CAD (2026-12-04); the user and the rater are told why."""
+    facts = dict(salary.classify_salary('$240.00/hr - $280.00/hr'), currency='CAD', currency_source='location')
+    extract = _make_extract(salary='$240.00/hr - $280.00/hr', salary_facts=facts)
+    message = agent.format_job_notification(_make_candidate(), extract, 4, [], [])
+    assert '💰 $240.00/hr - $280.00/hr (CAD from the posting location)' in message
+    text = agent.format_extract_text(_make_candidate(), extract)
+    assert 'Salary currency: CAD from the posting location' in text
+
+
+def test_the_salary_line_says_nothing_of_a_currency_the_posting_named():
+    extract = _make_extract(salary='€90,000-€120,000', salary_facts=salary.classify_salary('€90,000-€120,000'))
+    message = agent.format_job_notification(_make_candidate(), extract, 4, [], [])
+    assert '💰 €90,000-€120,000\n' in message
 
 
 def test_format_job_notification_omits_the_salary_line_when_there_is_no_figure():
@@ -5661,6 +5798,20 @@ async def test_resolve_salary_live(monkeypatch, tmp_path):
         {'salary': 'somewhere in the region of eighty thousand euros a year', 'description': ''})
     assert facts['kind'] in salary.SALARY_KINDS
     assert facts['source'] in ('llm', 'error')
+
+
+@pytest.mark.live
+async def test_resolve_salary_live_lists_every_range(monkeypatch, tmp_path):
+    '''The real classifier on a two-currency string: both ranges, each with its own currency.'''
+    _require_llm_server(8006)
+    monkeypatch.setattr(salary, 'SALARY_CACHE_PATH', tmp_path / 'salary_cache.yaml')
+    monkeypatch.setattr(salary, '_cache', {})
+    monkeypatch.setattr(salary, 'chat_openrouter', triage.chat_openrouter)
+    facts = await salary.resolve_salary(
+        {'salary': 'US: $190,000 to $280,500 USD; Canada: 220,000 to 260,000 CAD', 'location': 'Canada (Remote)'},
+        countries=['Canada'])
+    assert facts['source'] == 'llm'
+    assert sorted(r['currency'] for r in facts['ranges']) == ['CAD', 'USD']
 
 
 def _openrouter_extract_properties() -> dict:
@@ -11669,7 +11820,7 @@ def test_rates_fail_open_without_a_cached_table(monkeypatch, caplog, response):
 
 def test_convert_bounds_converts_at_the_published_rate(monkeypatch, salary_conversion_set):
     _fx_service(monkeypatch)
-    conversion = fx.convert_bounds(80_000.0, 95_000.0, 'GBP', '£80,000 - £95,000 per year')
+    conversion = fx.convert_bounds(80_000.0, 95_000.0, 'GBP')
     assert conversion == {
         'currency': TEST_CONVERT_TO, 'from_currency': 'GBP', 'minimum': 160_000.0, 'maximum': 190_000.0,
         'rate': TEST_FX_RATES['GBP'], 'rate_date': TEST_FX_RATE_DATE,
@@ -11679,36 +11830,38 @@ def test_convert_bounds_converts_at_the_published_rate(monkeypatch, salary_conve
 def test_convert_bounds_keeps_the_period_and_rounds_to_significant_figures(monkeypatch, salary_conversion_set):
     '''An hourly rate rounded to the nearest thousand would be zero.'''
     _fx_service(monkeypatch, _FxResponse(_fx_rows({'GBP': 0.53})))
-    conversion = fx.convert_bounds(None, 60.0, 'GBP', 'Up to £60/hr')
+    conversion = fx.convert_bounds(None, 60.0, 'GBP')
     assert conversion['minimum'] is None
     assert conversion['maximum'] == 113.0   # 60 / 0.53 = 113.2...
 
 
-@pytest.mark.parametrize('minimum, maximum, currency, text', [
-    (80_000.0, 95_000.0, 'EUR', '€80,000 - €95,000'),            # a currency the user keeps
-    (80_000.0, 95_000.0, 'CAD', 'CA$80,000 - CA$95,000'),        # already the conversion currency
-    (190_000.0, 300_000.0, '', '$190K/yr - $300K/yr'),           # a bare '$' is not guessed
-    (None, None, 'GBP', 'competitive, paid in GBP'),             # nothing to convert
-    (95_000.0, 80_000.0, 'GBP', '£95,000 - £80,000'),            # inverted bounds are not a range
-    (60_000.0, 70_000.0, 'GBP', '£60,000 - £70,000 (regions); £65,000 - £80,000 (London)'),
-    (60_000.0, 70_000.0, 'GBP', '£60,000 - £70,000 or the EUR equivalent'),
-    (60_000.0, 70_000.0, 'CHF', 'CHF 60,000 - 70,000'),          # no rate published for it here
+@pytest.mark.parametrize('minimum, maximum, currency, covers_whole_text', [
+    (80_000.0, 95_000.0, 'EUR', True),     # a currency the user keeps
+    (80_000.0, 95_000.0, 'CAD', True),     # already the conversion currency
+    (190_000.0, 300_000.0, '', True),      # an unresolved currency is not guessed
+    (None, None, 'GBP', True),             # nothing to convert
+    (95_000.0, 80_000.0, 'GBP', True),     # inverted bounds are not a range
+    # An older reading of '£60,000 - £70,000 (regions); £65,000 - £80,000 (London)': its bounds
+    # are the first range only.
+    (60_000.0, 70_000.0, 'GBP', False),
+    (60_000.0, 70_000.0, 'CHF', True),     # no rate published for it here
 ])
-def test_convert_bounds_shows_nothing_rather_than_guess(monkeypatch, salary_conversion_set, minimum, maximum, currency, text):
+def test_convert_bounds_shows_nothing_rather_than_guess(monkeypatch, salary_conversion_set, minimum, maximum,
+                                                        currency, covers_whole_text):
     _fx_service(monkeypatch)
-    assert fx.convert_bounds(minimum, maximum, currency, text) is None
+    assert fx.convert_bounds(minimum, maximum, currency, covers_whole_text) is None
 
 
 def test_convert_bounds_does_nothing_without_the_preference(monkeypatch):
     calls = _fx_service(monkeypatch)
-    assert fx.convert_bounds(80_000.0, 95_000.0, 'GBP', '£80,000 - £95,000') is None
+    assert fx.convert_bounds(80_000.0, 95_000.0, 'GBP') is None
     assert calls == [], 'no conversion configured, so no rate may be fetched'
 
 
 def test_convert_bounds_reports_a_missing_rate_once(monkeypatch, salary_conversion_set, caplog):
     _fx_service(monkeypatch)
     for _ in range(3):
-        assert fx.convert_bounds(60_000.0, 70_000.0, 'CHF', 'CHF 60,000 - 70,000') is None
+        assert fx.convert_bounds(60_000.0, 70_000.0, 'CHF') is None
     assert sum('No exchange rate from CHF' in r.message for r in caplog.records) == 1
 
 
@@ -13490,3 +13643,131 @@ def test_a_failed_click_returns_the_hint_to_the_model():
     reply = asyncio.run(session._call_browser_tool('browser_click', {'target': 'input[aria-label="Past week"]'}))
     assert reply.startswith('ERROR calling browser_click')
     assert reply.endswith(scrape_openrouter.CLICK_FAILURE_HINT)
+
+
+# ---------------------------------------------------------------------------
+# Read Results Page 2 and Search Query Yield (2026-12-04)
+# ---------------------------------------------------------------------------
+
+_PAGINATION_SNAPSHOT = '''              - generic [ref=f38e4020]:
+                - list [ref=f38e4021]:
+                  - listitem [ref=f38e4022]:
+                    - button "Page 1" [ref=f38e4023] [cursor=pointer]:
+                      - generic [ref=f38e4024]: "1"
+                  - listitem [ref=f38e4025]:
+                    - button "Page 2" [ref=f38e4026] [cursor=pointer]:
+                      - generic [ref=f38e4027]: "2"
+                - button "Next" [ref=f38e4031] [cursor=pointer]
+'''
+
+
+def _jobs_result(ids):
+    return '### Result\n' + json.dumps({'count': len(ids), 'jobs': [
+        {'id': i, 'title': 'Staff AI Engineer', 'company': f'C{i}', 'location': 'Canada', 'posted': ''}
+        for i in ids]}) + _CODE_ECHO
+
+
+def _paging_session(monkeypatch, pages, snapshot=_PAGINATION_SNAPSHOT):
+    '''A session whose browser shows pages[0] until "Page 2" is clicked, then pages[1].'''
+    state = {'page': 0, 'clicks': []}
+
+    async def browser(name, args):
+        if name == 'browser_evaluate':
+            return _jobs_result(pages[state['page']])
+        if name == 'browser_snapshot':
+            return snapshot
+        if name == 'browser_click':
+            state['clicks'].append(args)
+            state['page'] = 1
+            return 'clicked'
+        raise AssertionError(f'unexpected browser call {name}')
+
+    async def fake_record(jobs, query=None):
+        tools._distinct_listing_ids.update(f'linkedin/{j["id"]}' for j in jobs)
+        return f'recorded {len(jobs)}.'
+
+    monkeypatch.setattr(tools, '_distinct_listing_ids', set())
+    monkeypatch.setattr(tools, '_ui_alerts', [])
+    monkeypatch.setattr(tools, 'do_record_listings', fake_record)
+    session = scrape_openrouter.ScrapeSession(browser, 'Staff AI Engineer')
+    session.region = 'Canada'
+    return session, state
+
+
+def test_page_two_button_is_found_in_a_saved_snapshot():
+    match = scrape_openrouter.PAGE_TWO_BUTTON_RE.search(_PAGINATION_SNAPSHOT)
+    assert match and match.group('ref') == 'f38e4026'
+    assert scrape_openrouter._guard_call('browser_click', {'element': 'Page 2 button in the pagination footer',
+                                                           'target': 'f38e4026'}) is None
+
+
+@pytest.mark.asyncio
+async def test_a_page_one_that_adds_little_asks_for_page_two_and_code_clicks_it(monkeypatch):
+    seen = [str(i) for i in range(20)]
+    page_one, page_two = [*seen, 'new1'], [f'p2-{i}' for i in range(25)]
+    session, state = _paging_session(monkeypatch, [page_one, page_two])
+    tools._distinct_listing_ids.update(f'linkedin/{i}' for i in seen)   # seen by an earlier query
+    await session.dispatch_local('harvest_listings', {})
+    out = await session.dispatch_local('record_listings', {})
+    assert 'open_next_results_page' in out, 'page 1 added 1 new listing: page 2 must be asked for'
+    out = await session.dispatch_local('open_next_results_page', {})
+    assert 'Opened page 2' in out
+    assert state['clicks'] == [{'element': 'Page 2 button in the pagination footer', 'target': 'f38e4026'}]
+    await session.dispatch_local('harvest_listings', {})
+    out = await session.dispatch_local('record_listings', {})
+    assert 'page 2' in out and 'open_next_results_page' not in out
+    assert [(y['page'], y['new_to_run']) for y in tools._page_yields] == [(1, 1), (2, 25)]
+
+
+@pytest.mark.asyncio
+async def test_a_page_one_that_adds_enough_does_not_ask_for_page_two(monkeypatch):
+    session, state = _paging_session(monkeypatch, [[f'n{i}' for i in range(25)], []])
+    await session.dispatch_local('harvest_listings', {})
+    out = await session.dispatch_local('record_listings', {})
+    assert 'open_next_results_page' not in out
+    refused = await session.dispatch_local('open_next_results_page', {})
+    assert refused.startswith('REFUSED') and state['clicks'] == [], 'page 2 is opened only when code asked for it'
+
+
+@pytest.mark.asyncio
+async def test_a_page_two_that_repeats_page_one_is_not_recorded(monkeypatch):
+    same = [str(i) for i in range(25)]
+    session, _ = _paging_session(monkeypatch, [same, same])
+    tools._distinct_listing_ids.update(f'linkedin/{i}' for i in same)
+    await session.dispatch_local('harvest_listings', {})
+    await session.dispatch_local('record_listings', {})
+    await session.dispatch_local('open_next_results_page', {})
+    out = await session.dispatch_local('harvest_listings', {})
+    assert 'did not load' in out
+    assert 'nothing harvested' in (await session.dispatch_local('record_listings', {})).lower()
+    assert [a['kind'] for a in tools._ui_alerts] == ['page_two_not_loaded']
+
+
+@pytest.mark.asyncio
+async def test_a_search_with_no_page_two_says_so_and_clicks_nothing(monkeypatch):
+    session, state = _paging_session(monkeypatch, [['1'], []], snapshot='- button "Next" [ref=e9]')
+    tools._distinct_listing_ids.add('linkedin/1')
+    await session.dispatch_local('harvest_listings', {})
+    await session.dispatch_local('record_listings', {})
+    out = await session.dispatch_local('open_next_results_page', {})
+    assert 'no page 2' in out and state['clicks'] == []
+
+
+def test_query_yield_names_the_queries_that_mostly_repeat_others():
+    search_query_yield.record_run({'Principal AI Engineer': (50, 50, 5), 'Staff AI Engineer': (50, 6, 1)},
+                                  today=date(2026, 12, 3))
+    search_query_yield.record_run({'Principal AI Engineer': (50, 50, 8), 'Staff AI Engineer': (50, 8, 1)},
+                                  today=date(2026, 12, 4))
+    assert list(search_query_yield.low_yield_queries()) == ['Staff AI Engineer']
+    assert search_query_yield.previous_share('Staff AI Engineer', today=date(2026, 12, 4)) == pytest.approx(6 / 50)
+    # The same day again replaces that day's entry rather than counting twice.
+    search_query_yield.record_run({'Staff AI Engineer': (50, 40, 1)}, today=date(2026, 12, 4))
+    assert search_query_yield.low_yield_queries() == {}
+
+
+def test_query_generation_is_told_which_queries_repeat_others():
+    for day in (date(2026, 12, 3), date(2026, 12, 4)):
+        search_query_yield.record_run({'Staff AI Engineer': (50, 6, 1)}, today=day)
+    text = agent.build_query_generation_instructions()
+    assert '"Staff AI Engineer" 12%' in text
+    assert 'DIFFERENT role family' in text

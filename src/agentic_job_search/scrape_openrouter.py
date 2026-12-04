@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import random
 import re
 import time
 from collections.abc import Callable, Iterator
@@ -45,6 +46,7 @@ from agentic_job_search.config import (
     SCRAPER_DROP_SLOWEST_SHARE,
     SCRAPER_ELIDED_RESULT_HEAD_CHARS,
     SCRAPER_FIND_RESULT_MAX_CHARS,
+    SCRAPER_INTER_ACTION_DELAY_SECONDS,
     SCRAPER_LOCAL_CHARS_PER_TOKEN,
     SCRAPER_LOCAL_CONTEXT_FULL_SHARE,
     SCRAPER_LOCAL_NUM_CTX,
@@ -52,11 +54,15 @@ from agentic_job_search.config import (
     SCRAPER_LOCAL_SLOW_CALL_SECONDS,
     SCRAPER_LOCAL_TOOL_CALL_PARSE_RETRIES,
     SCRAPER_MAX_COMPLETION_TOKENS_PER_ITERATION,
+    SCRAPER_MAX_PAGES_PER_SEARCH,
     SCRAPER_MIN_BITS_PER_WEIGHT,
     SCRAPER_NO_TOOL_NUDGES,
     SCRAPER_OPENROUTER_MAX_ITERATIONS,
     SCRAPER_OPENROUTER_PAGE_RESULTS_KEPT,
+    SCRAPER_PAGE_2_MAX_SHARED_SHARE,
+    SCRAPER_PAGE_2_MIN_NEW_LISTINGS,
     SCRAPER_PAGE_RESULT_MIN_CHARS,
+    SCRAPER_PAGE_TURN_WAIT_SECONDS,
     SCRAPER_PROGRESS_LOG_SECONDS,
     SCRAPER_PROVIDER_MAX_SWITCHES,
     SCRAPER_SNAPSHOT_RESULT_MAX_CHARS,
@@ -563,6 +569,9 @@ async def pin_scraper_provider(model: str) -> ProviderPin:
 
 # Substrings that mean a click would land inside the results list. `Dismiss` is the dangerous one:
 # it is the only real <button> in a card and removes the job from the user's feed permanently.
+# The pagination footer's page-2 button as @playwright/mcp writes it in a snapshot:
+# `- button "Page 2" [ref=f38e4026] [cursor=pointer]:` (run_dir/replay_corpus, 2026-11-30).
+PAGE_TWO_BUTTON_RE = re.compile(r'^\s*- button "Page 2" \[ref=(?P<ref>[\w-]+)\]', re.MULTILINE)
 FORBIDDEN_CLICK_SUBSTRINGS = ('job-card-component-ref', 'SearchResultsMainContent', 'Dismiss')
 # @playwright/mcp 0.0.84 lets `target` be a JavaScript/Python/Java/C# locator ("getByRole('link',
 # {name: ...})"), which names a node by its text and so passes every substring above. Only the
@@ -595,6 +604,14 @@ LOCAL_TOOL_DEFS: list[dict] = [
             'Record everything the most recent harvest_listings call returned. Takes NO arguments: '
             'the system records from its own copy. Deduplication, the age check, the already-applied '
             'blocklist, title screening and queueing all happen in code. Call harvest_listings first.'),
+        'parameters': {'type': 'object', 'properties': {}, 'additionalProperties': False}}},
+    {'type': 'function', 'function': {
+        'name': 'open_next_results_page',
+        'description': (
+            'Open page 2 of the current search, ONLY when record_listings asks you to. Takes NO '
+            'arguments: the system finds the "Page 2" button of the pagination footer below the results '
+            'and clicks it once. Then call harvest_listings and record_listings. Never click the page '
+            'buttons yourself.'),
         'parameters': {'type': 'object', 'properties': {}, 'additionalProperties': False}}},
     {'type': 'function', 'function': {
         'name': 'report_problem',
@@ -764,6 +781,11 @@ class ScrapeSession:
         # a snapshot narrowed to a ref is then sent without its target (_call_browser_tool).
         self._refs_stale = True
         self._last_browser_tool = ''
+        # Read Results Page 2: which page of the current search is shown, page 1's job ids (to
+        # check that page 2 really turned), and whether record_listings asked for page 2.
+        self._page = 1
+        self._page_one_ids: set[str] = set()
+        self._page_two_asked = False
 
     async def _call_browser_tool(self, name: str, args: dict) -> str:
         '''One browser tool call's result for the model, or its error as text.
@@ -934,6 +956,7 @@ class ScrapeSession:
         if name == 'run_ui_contract':
             self.region = str(args.get('region') or self.region)
             tools_generic._current_region = self.region
+            self._page, self._page_one_ids, self._page_two_asked = 1, set(), False
             report = await self._evaluate(SCRAPER_UI_CONTRACT_JS)
             if report is None:
                 logger.warning('Stage 1b: UI contract evaluate returned no readable object')
@@ -961,6 +984,19 @@ class ScrapeSession:
                         'to clicking the results list and do NOT invent listings — call report_problem '
                         'and stop.')
             jobs = [j for j in (harvest.get('jobs') or []) if isinstance(j, dict)]
+            ids = {str(j.get('id') or '') for j in jobs} - {''}
+            if self._page == 1:
+                self._page_one_ids = ids
+            elif ids and len(ids & self._page_one_ids) > SCRAPER_PAGE_2_MAX_SHARED_SHARE * len(ids):
+                self._harvest = None
+                self._page_two_asked = False
+                logger.warning(f'Stage 1b: "{self.query}" / {self.region} — page 2 did not load: '
+                               f'{len(ids & self._page_one_ids)} of its {len(ids)} cards were on page 1')
+                tools_generic._ui_alerts.append({
+                    'kind': 'page_two_not_loaded', 'query': self.query, 'region': self.region,
+                    'detail': f'{len(ids & self._page_one_ids)} of {len(ids)} cards repeated page 1'})
+                return ('page 2 did not load: the page still shows the page-1 cards. Do NOT try again '
+                        'and do not record them. Continue with the next search.')
             self._harvest = jobs
             if not jobs:
                 tools_generic._ui_alerts.append({
@@ -970,7 +1006,8 @@ class ScrapeSession:
                         'changed — call report_problem and stop. Do NOT invent listings.')
             # The one line a healthy search logs before its listings are recorded: without it the
             # run log was silent from the provider pin to the first listing (2026-10-10).
-            logger.info(f'Stage 1b: "{self.query}" / {self.region} — harvested {len(jobs)} listing(s)'
+            logger.info(f'Stage 1b: "{self.query}" / {self.region}'
+                        f'{" page 2" if self._page == 2 else ""} — harvested {len(jobs)} listing(s)'
                         f'{self._progress()}')
             self._last_info_at = time.monotonic()
             return f'harvested {len(jobs)} listing(s); the system is holding them. Call record_listings next.'
@@ -979,10 +1016,15 @@ class ScrapeSession:
             if not self._harvest:
                 return ('nothing harvested yet, or the last harvest failed. Call harvest_listings '
                         'first — do not describe listings yourself.')
+            seen_before = set(tools_generic._distinct_listing_ids)
             summary = await tools_generic.do_record_listings(self._harvest, query=self.query)
+            new_to_run = len({f'linkedin/{j.get("id")}' for j in self._harvest} - seen_before)
             self.records += 1
             self._harvest = None      # consumed, so each search must re-harvest
-            return summary
+            return summary + self._page_two_step(new_to_run)
+
+        if name == 'open_next_results_page':
+            return await self._open_page_two()
 
         if name == 'report_problem':
             what = truncate_reported(
@@ -995,6 +1037,65 @@ class ScrapeSession:
             return 'Understood — recorded. Stopping is the right call; do not continue guessing.'
 
         return f'ERROR: unknown tool {name}'
+
+    def _page_two_step(self, new_to_run: int) -> str:
+        '''After a record: record this page's yield, and ask for page 2 when page 1 added little.
+
+        Read Results Page 2 (2026-12-04): the decision is code's. The model only carries it out,
+        through open_next_results_page, which refuses unless asked here.
+        '''
+        tools_generic.record_page_yield(self.query, self.region, self._page, new_to_run)
+        if self._page == 1 and new_to_run < SCRAPER_PAGE_2_MIN_NEW_LISTINGS and SCRAPER_MAX_PAGES_PER_SEARCH > 1:
+            self._page_two_asked = True
+            logger.info(f'Stage 1b: "{self.query}" / {self.region} — page 1 added {new_to_run} listing(s) new to '
+                        f'this run (below SCRAPER_PAGE_2_MIN_NEW_LISTINGS); asking for page 2')
+            return (f' Only {new_to_run} of these were new to this run, so read page 2 of THIS search before '
+                    'the next one: call open_next_results_page, then harvest_listings, then record_listings. '
+                    'Change no filter and do not navigate.')
+        if self._page == 2:
+            self._page_two_asked = False
+            logger.info(f'Stage 1b: "{self.query}" / {self.region} — page 2 added {new_to_run} listing(s) new to this run')
+            return ' That was page 2; this search is done.'
+        return ''
+
+    async def _open_page_two(self) -> str:
+        '''Click the pagination footer's "Page 2" button once, by the ref a fresh snapshot gives it.
+
+        Code finds the button by its accessible name in the UNPRUNED snapshot and clicks it with a
+        Playwright click, paced like a person; the guard that keeps every click out of the results
+        list (`_guard_call`) still runs on it. The page buttons sit in their own list below the
+        results, not in a card, and no card is ever named "Page 2" (Account safety).
+        '''
+        if not self._page_two_asked:
+            return ('REFUSED: open page 2 only when record_listings asks for it. Continue with the next '
+                    'search.')
+        self._page_two_asked = False
+        try:
+            page = await self._browser(_SNAPSHOT_TOOL_NAME, {})
+        except Exception as ex:
+            logger.warning(f'Stage 1b: "{self.query}" / {self.region} — snapshot for page 2 failed: '
+                           f'{type(ex).__name__}: {browser_error_for_log(ex)}')
+            return f'could not read the page to find page 2 ({ex}). Continue with the next search.'
+        match = PAGE_TWO_BUTTON_RE.search(page)
+        if not match:
+            logger.info(f'Stage 1b: "{self.query}" / {self.region} — no "Page 2" button; the search has one page')
+            return 'This search has no page 2. Continue with the next search.'
+        args = {'element': 'Page 2 button in the pagination footer', 'target': match.group('ref')}
+        if refusal := _guard_call(_CLICK_TOOL_NAME, args):
+            return refusal
+        await asyncio.sleep(random.uniform(*SCRAPER_INTER_ACTION_DELAY_SECONDS))
+        self._last_browser_tool = _CLICK_TOOL_NAME
+        self._refs_stale = True
+        try:
+            await self._browser(_CLICK_TOOL_NAME, args)
+        except Exception as ex:
+            logger.warning(f'Stage 1b: "{self.query}" / {self.region} — the page 2 click failed: '
+                           f'{type(ex).__name__}: {browser_error_for_log(ex)}')
+            return f'the page 2 click failed ({ex}). Do not retry; continue with the next search.'
+        await asyncio.sleep(random.uniform(*SCRAPER_PAGE_TURN_WAIT_SECONDS))
+        self._page = 2
+        self._last_step = 'opened page 2'
+        return 'Opened page 2 of this search. Call harvest_listings, then record_listings.'
 
     async def _chat(self, chat_args: dict) -> str:
         '''One chat call. A timeout on a pinned endpoint drops that endpoint and asks the next.

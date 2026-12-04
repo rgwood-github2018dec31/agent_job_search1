@@ -41,7 +41,9 @@ anything a rule covers.
 
 - **Nothing in the LinkedIn job results list is ever clicked.** The only real `<button>` in a card
   is Dismiss, and clicking it has already destroyed real jobs. JavaScript may read the page and
-  never drive it. Never apply, save, follow, or dismiss anything. See Account safety in
+  never drive it. Never apply, save, follow, or dismiss anything. The one click below the list is
+  the pagination footer's "Page 2" button, made by code (not the model) only when code decided a
+  search needs page 2 (Read Results Page 2). See Account safety in
   [docs/requirements.md](docs/requirements.md#non-functional-requirements).
 - **No Stage 2 model gets a browser tool.** Code navigates and reads each job page with one
   read-only `browser_evaluate`; the extractor gets the page text and `submit_job_extract` only.
@@ -68,7 +70,9 @@ anything a rule covers.
   the extracted text, each labelled as what it is and neither replacing it: a conversion code
   computed from a published rate (`≈`), and, only when the posting states no figure, a
   `model estimate`. Neither may reach the rater, a cap, a gate or a warning — except that an
-  estimate reaching the base target drops the rater's own pay guess. See Notify User of
+  estimate reaching the base target drops the rater's own pay guess. A currency the posting does
+  not name is the posting location's (the user's rule, 2026-12-04), labelled `(CAD from the
+  posting location)` wherever it is shown. See Notify User of
   Match, Classify Salary, Convert Salary Currency and Estimate Pay Range in
   [docs/requirements.md](docs/requirements.md#use-cases).
 - **Every `ClaudeAgentOptions` site passes `setting_sources=[]`, `strict_mcp_config=True` and
@@ -189,7 +193,7 @@ src/agentic_job_search/
   organization_search.py          # Search Organization: Stage 2's already-applied check (domains, org database, web search); warns only
   company_overlap.py              # Decide Company Overlap: Stage 1 asks a model only when a card's name overlaps a listed one
   web_search.py                   # Search the Web: one query through the OpenRouter tool server's web_search
-  salary.py                       # Salary reading: deterministic tiers, cached LLM only for the rest
+  salary.py                       # Salary reading: strict whole-string grammar, cached LLM (local fallback) for the rest; currency from location
   fx.py                           # Display-only currency conversion of a salary: daily rate table, fails open
   salary_estimate.py              # Model pay estimate for a notified posting with no salary; cached per job, gates nothing
   text_budget.py                  # Reported truncation: truncate_reported, pages_to_prompt, snippet
@@ -197,6 +201,7 @@ src/agentic_job_search/
   tool_server.py                  # Wait Out Tool Server Outage: tells a down LLM tool server from a job's failure, polls until it is back
   system_sleep.py                 # Holds a no-idle-sleep assertion for the run; logs and alerts a sleep it could not stop
   search_coverage.py              # Measure Search Coverage: harvest LinkedIn job emails (claude -p + Gmail), classify, replay misses
+  search_query_yield.py           # Record Search Query Yield: per-query listings new to the run, kept across runs for Stage 1a
   shadow.py                       # Shadow Local Model: a local model answers every single-turn remote call too; pairs recorded with confidence
 scripts/
   sign_in_linkedin.py             # Sign In to LinkedIn: the profile opened visibly via Playwright; closes once signed in
@@ -217,6 +222,7 @@ scripts/
   shadow_replay.py                # Answers a shadow recording's pending calls (or all, with another local model) into a complete copy
   shadow_report.py                # Local vs remote decision agreement per call site, by the local model's confidence
   replay_forced_tool_ab.py        # JSON in text vs a forced function call, rater and gate fields, on saved calls (costs cents)
+  replay_salary_strict.py         # Old vs strict salary reading over every saved Salary: line; free, no model calls
   release_wrong_sponsorship_rejections.py  # One-time release of jobs the pre-2026-10-27 sponsorship rule rejected outside sponsorship_required_in
   compare_company_overlap_models.py  # Local vs remote models on Decide Company Overlap over the labelled overlap pairs (costs cents)
   compare_scraper_models.py       # The same Stage 1b queries with several scraper models (OpenRouter and local); listings, overlap, time (drives the account)
@@ -265,6 +271,7 @@ run_dir/
   job_audits/                     # One Job Audit PDF per run: every step that decided one job's rating
   rating_inputs/                  # The rater's JOB_REQUIREMENTS.md, ideal-role profile (with provenance), instructions and system message, one file per md5
   replay_corpus/                  # Pinned copies of raw_postings captures ({date}/ .txt .html .rater_posting.txt); never pruned; the replay scripts prefer them
+  search_query_yield.yaml         # Per query and day: listings checked, new to the run, new to the pipeline (Stage 1a reads it)
   shadow_calls/                   # Shadow Recordings: shadow-{run}.jsonl, one remote/local answer pair per single-turn call (--shadow-model)
   search_coverage/                # Alert Jobs per harvest, harvest transcripts, harvested_threads.yaml, replayed_jobs.yaml, coverage-{date}.md
   replays/                        # --job-ids output (job-ids-{timestamp}/ with saved postings and the REPLAY_*_FILENAME files) and scripts/replay_evidence.py reports
