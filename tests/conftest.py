@@ -23,6 +23,7 @@ from agentic_job_search import (
     location,
     location_review,
     organization_search,
+    posting_age,
     salary,
     salary_estimate,
     scrape_openrouter,
@@ -454,6 +455,7 @@ def _isolated_organization_search(monkeypatch, tmp_path):
     monkeypatch.setattr(organization_search, 'chat_openrouter_tool', _no_model)
     monkeypatch.setattr(company_overlap, 'COMPANY_OVERLAP_VERDICTS_PATH', tmp_path / 'company_overlap_verdicts.yaml')
     monkeypatch.setattr(company_overlap, 'chat_openrouter_tool', _no_model)
+    monkeypatch.setattr(posting_age, 'chat_openrouter_tool', _no_model)
     company_overlap.counts.clear()
     monkeypatch.setattr(tools, '_applied_overlap_index', {})
 

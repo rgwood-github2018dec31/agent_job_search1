@@ -67,6 +67,7 @@ from agentic_job_search.config import (
     MODEL_NAME_PAGE_SECTIONS,
     PAGE_SECTION_SAMPLE_MAX_CHARS,
     PAGE_SECTION_SIGNATURE_MAX_WORDS,
+    POSTING_AGE_HEADER_MAX_CHARS,
     UI_BLOCK_SIGNATURES,
 )
 from agentic_job_search.salary import mentions_pay
@@ -186,18 +187,40 @@ class LinkedInBlockedError(RuntimeError):
     '''A CAPTCHA, verification or "unusual activity" page. The run must stop, never retry into it.'''
 
 
-# The posting's age as LinkedIn prints it on a line of its own in the job header ("17 hours ago",
-# "Reposted 3 days ago"). Present in 309 of 310 captures from 2026-10-11..18, once each. Read by
-# code because a model asked for it once returned '2025-10-14 (posted 16-17 hours ago)' for a page
-# saying '17 hours ago', and the invented year hard-rated a fresh job as stale (2026-10-16).
+# The posting's age as LinkedIn prints it in the job header ("17 hours ago", "Reposted 3 days ago").
+# Read by code because a model asked for it once returned '2025-10-14 (posted 16-17 hours ago)' for a
+# page saying '17 hours ago', and the invented year hard-rated a fresh job as stale (2026-10-16).
+# High precision only: the phrase must fill its line, or be followed by nothing but the applicant
+# count, which is how Exa joins the two ("1 hour ago 26 applicants": 87 of 179 Exa reads, 2026-12-07,
+# all missed by the line-only pattern). Anything looser goes to Read Posting Age's cited LLM answer
+# (posting_age.py) rather than to a wider regex.
+_POSTED_AGE_PHRASE = r'(?:(?:re)?posted\s+)?\d+\s+(?:minute|hour|day|week|month)s?\s+ago'
+_APPLICANT_CLAUSE = r'(?:\s+(?:·\s*)?(?:over\s+)?\d[\d,]*\s+applicants?)?'
 _POSTED_AGE_LINE_RE = re.compile(
-    r'^\s*(?:(?:re)?posted\s+)?\d+\s+(?:minute|hour|day|week|month)s?\s+ago\s*$', re.IGNORECASE | re.MULTILINE)
+    rf'^\s*(?P<age>{_POSTED_AGE_PHRASE}){_APPLICANT_CLAUSE}\s*$', re.IGNORECASE | re.MULTILINE)
+# A cue that the header may state the age in a shape the strict pattern does not accept.
+_POSTED_AGE_CUE_RE = re.compile(
+    r'\b\d+\s+(?:minute|hour|day|week|month)s?\s+ago\b|\b(?:re)?posted\b', re.IGNORECASE)
+
+
+def posted_age_from_text(text: str) -> str:
+    '''The age from text that is exactly one age line (as posted_age_from_page accepts it), or ''.'''
+    found = _POSTED_AGE_LINE_RE.fullmatch((text or '').strip())
+    return norm(found.group('age')) if found else ''
 
 
 def posted_age_from_page(page_text: str) -> str:
-    '''The header's "N units ago" line as written, or '' when the page has none.'''
+    '''The header's "N units ago" as written, without an applicant count, or '' when no line has it.'''
     found = _POSTED_AGE_LINE_RE.search(page_text or '')
-    return found.group(0).strip() if found else ''
+    return norm(found.group('age')) if found else ''
+
+
+def posting_age_uncertain(page_text: str) -> bool:
+    '''True when the strict reading found no age but the header region mentions one (Read Posting Age
+    then asks a model). Decides only whether to ask; what it matches is never used as the age.'''
+    if posted_age_from_page(page_text):
+        return False
+    return bool(_POSTED_AGE_CUE_RE.search((page_text or '')[:POSTING_AGE_HEADER_MAX_CHARS]))
 
 
 def norm(text: str | None) -> str:
@@ -509,7 +532,7 @@ def header_card(soup: BeautifulSoup) -> HeaderCard:
     badges = lines[separators[1] + 2:] if len(separators) > 1 else lines[first + 2:]
     return HeaderCard(
         company=lines[0], title=lines[1], location=lines[first - 1],
-        posted=lines[first + 1] if first + 1 < len(lines) and _POSTED_AGE_LINE_RE.match(lines[first + 1]) else '',
+        posted=posted_age_from_text(lines[first + 1]) if first + 1 < len(lines) else '',
         workplace=next((LINKEDIN_WORKPLACE_BADGES[b] for b in badges if b in LINKEDIN_WORKPLACE_BADGES), ''),
         employment_type=next((b for b in badges if b in LINKEDIN_EMPLOYMENT_TYPES), ''),
         salary=next((b for b in badges if mentions_pay(b)), ''),

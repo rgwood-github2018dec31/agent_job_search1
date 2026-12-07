@@ -172,6 +172,7 @@ src/agentic_job_search/
   extract_openrouter.py           # Page text in, one submit_job_extract out (the model has no browser)
   evidence.py                     # Verify Source Reference: a prediction stands only on a citation found in its input
   pdf_ocr.py                      # OCR Scanned PDF: a PDF with no text layer is rendered and read by a local vision model, labelled locally
+  posting_age.py                  # Read Posting Age: a cited model quote of the header's age when the strict regex is unsure
   gate_fields.py                  # Ask Gate Fields: relocation, residency_scope, language_requirement asked one per call, cited
   location_model.py               # Job Location (options, working/employment locations) and its eligibility decision; replay only until wired in
   job_trace.py                    # Job Trace: every step of one Stage 2 job, recorded via a ContextVar
@@ -233,6 +234,7 @@ tests/
   test_cache_io.py                # cache_io fail-open contract: missing/empty/unreadable/non-mapping loads, unwritable saves
   test_linkedin_session.py        # Session check, the signed-out run gate, Telegram message split
   test_evidence.py                # Citation matching, LLM relocation, rejection
+  test_posting_age.py             # Read Posting Age: strict shapes, the uncertain cue, cited model answer checks
   test_job_audit.py               # Job choice, render failure, report rendering (with reportlab)
   test_search_coverage.py         # Alert email parsing, harvest stream, coverage buckets, replay choice, report
   test_job_path.py                # Job Path overlay, exits, aggregate (no reportlab)

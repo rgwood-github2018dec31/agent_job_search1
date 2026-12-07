@@ -710,6 +710,11 @@ def step_by_step(steps: list[dict], found: str) -> list:
                    params([('from', f'LLM call #{extractor_call}' if extractor_call else 'the extractor')]),
                    params({k: v for k, v in fields.items()
                            if k not in ('description', 'quotes', 'evidence') and v is not False}))
+        elif kind == 'posting_age':
+            row = ('Read posting age', 'code (regex)' if s.get('source') == 'regex' else 'model quote + code (citation, age grammar)',
+                   params([('quote', s.get('quote'))]),
+                   params([('age', s.get('age') or 'none'), ('source', s.get('source')),
+                           ('rejected', s.get('rejected')), ('error', s.get('error'))]))
         elif kind == 'gate_fields':
             answers = s.get('answers') or {}
             row = ('Ask gate fields', 'model, one call per field above, + code (citations, meaning)',

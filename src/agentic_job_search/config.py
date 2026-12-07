@@ -1225,10 +1225,16 @@ MODEL_NAME_GATE_FIELDS = MODEL_NAME_SINGLE_TURN
 GATE_FIELDS_TEMPERATURE = 0.0
 # A malformed or failed reply is asked again: such replies came right on the next try 9 of 9 times.
 GATE_FIELDS_ATTEMPTS = 2
+# Read Posting Age (posting_age.py): when the strict regex finds no age on the page but the header
+# mentions one, this model quotes the page's words for it; code verifies the quote and parses it.
+MODEL_NAME_POSTING_AGE = MODEL_NAME_SINGLE_TURN
+POSTING_AGE_TEMPERATURE = 0.0
+# How far into the page text the header can reach. The age was within the first 191 chars on every
+# one of 341 retained pages (2026-12-07); the margin keeps a longer header in reach.
+POSTING_AGE_HEADER_MAX_CHARS = 1000
 # The extract fields a model predicts as facts of the page, each cited and verified. `description`
 # is not here: code cuts it from the page (linkedin_page.job_description), and `date_posted` is
-# read from the page by code whenever the page shows the usual "N hours ago" line
-# (linkedin_page.posted_age_from_page).
+# read from the page by code (linkedin_page.posted_age_from_page), else by Read Posting Age.
 # title, company, date_posted and closed are not here: code reads them off the page's header card
 # (agent.read_header_fields) and the model is no longer asked for them (2026-10-28).
 EXTRACT_CITED_FIELDS = (

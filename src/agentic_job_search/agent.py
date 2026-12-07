@@ -196,6 +196,7 @@ from agentic_job_search.linkedin_page import (
     is_closed_text,
     job_description,
     posted_age_from_page,
+    posting_age_uncertain,
     read_company_about,
     read_job_page,
     strip_saved_page_furniture,
@@ -210,6 +211,7 @@ from agentic_job_search.linkedin_signed_out import (
     read_job_page_signed_out,
 )
 from agentic_job_search.location import classify_location, is_eu_member, location_token_matches
+from agentic_job_search.posting_age import ask_posting_age
 from agentic_job_search.salary import (
     CURRENCY_SOURCE_LLM,
     CURRENCY_SOURCE_LOCATION,
@@ -3444,7 +3446,7 @@ def page_copy_lag_days(page_posted: str, card_posted: str) -> int:
     return round(lag / timedelta(days=1)) if lag > timedelta(days=max(page_band_days, card_band_days)) else 0
 
 
-def read_header_fields(candidate: dict, extract: dict) -> dict[str, str]:
+async def read_header_fields(candidate: dict, extract: dict, stage_stats: dict) -> dict[str, str]:
     """Fill the fields code reads off the job page instead of asking a model, from the header card
     the page reader put in `extract['page_header']`, else from the search card. Returns field ->
     'read_by_code' (the page) or 'search_card'.
@@ -3458,6 +3460,11 @@ def read_header_fields(candidate: dict, extract: dict) -> dict[str, str]:
     page_text = extract.get('page_plain_text') or extract.get('page_text') or ''
     sources: dict[str, str] = {}
     page_posted = header.posted or posted_age_from_page(page_text)
+    if page_posted:
+        job_trace.record('posting_age', source='regex', age=page_posted)
+    elif posting_age_uncertain(page_text):
+        # Read Posting Age: the strict regex found none but the header mentions an age (2026-12-07).
+        page_posted = await ask_posting_age(candidate, page_text, stage_stats)
     if lag := page_copy_lag_days(page_posted, str(candidate.get('date_posted') or '')):
         # The page is a copy older than the search (Exa's; 2026-11-12): its age and its open/closed
         # state are as of that copy. The card's age was read live, this run.
@@ -3498,7 +3505,7 @@ async def verify_extract(candidate: dict, extract: dict, stage_stats: dict, use_
     page_text = extract.get('page_text') or ''
     subject = f"job {candidate.get('job_id')} {candidate.get('company')}"
     source_label = str(tools_module.raw_posting_path(candidate))
-    statuses = read_header_fields(candidate, extract)
+    statuses = await read_header_fields(candidate, extract, stage_stats)
     quotes = extract.get('quotes') or {}
     claims = [
         Claim(field, extract.get(field), quotes.get(field, ''))

@@ -42,13 +42,13 @@ CALL_SITES_OF_THE_STEP_BEFORE = frozenset({
     '_company_matches_openrouter', 'identity_for_name', '_blacklist_confirms_openrouter',
 })
 # The node a citation check belongs to, by its call site.
-EVIDENCE_NODES = {'extract': 'extract', 'location_classify': 'classify', 'salary_classify': 'classify',
+EVIDENCE_NODES = {'extract': 'extract', 'posting_age': 'extract', 'location_classify': 'classify', 'salary_classify': 'classify',
                   'triage': 'triage', 'rating_pros': 'rate', 'rating_warnings': 'rate',
                   'organization_search': 'applied_domain'}
 # The node of every other step kind. `outcome` is not placed: it says where the job left.
 STEP_KIND_NODES = {
     'origin': 'queued', 'web_fetch': 'page', 'page_read': 'page', 'extract': 'extract',
-    'page_copy_stale': 'extract', 'gate_fields': 'gate', 'classified': 'classify',
+    'page_copy_stale': 'extract', 'posting_age': 'extract', 'gate_fields': 'gate', 'classified': 'classify',
     'rating_inputs': 'rate', 'rating': 'rate', 'saved': 'save', 'notification': 'notify',
     'organization_search': 'applied_domain', 'web_search': 'applied_domain',
 }
@@ -160,6 +160,9 @@ def step_note(step: dict) -> str | None:
     if kind == 'page_copy_stale':
         return f"page is a copy about {step.get('lag_days')} days old: it says {step.get('page_posted')!r}, " \
                f"the search card {step.get('card_posted')!r}"
+    if kind == 'posting_age':
+        return f"posting age {step.get('age') or 'none'!r} ({step.get('source')})" + \
+               (f": {step.get('rejected') or step.get('error')}" if step.get('rejected') or step.get('error') else '')
     if kind == 'extract':
         fields = step.get('fields') or {}
         return f"location {fields.get('location')!r}, salary {fields.get('salary') or 'none'!r}"
