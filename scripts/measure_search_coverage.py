@@ -27,7 +27,6 @@ import shutil
 import subprocess
 import sys
 from datetime import date, datetime
-from pathlib import Path
 
 from agentic_job_search import preferences, tools_generic
 from agentic_job_search import search_coverage as coverage
@@ -39,13 +38,13 @@ from agentic_job_search.config import (
     COVERAGE_REPLAY_MAX_JOBS,
     COVERAGE_REPLAY_TIMEOUT_SECONDS,
     COVERAGE_WINDOW_DAYS,
+    PROJECT_DIR,
 )
 from utils_tools_n_agents_common.logging_setup import setup_logging
 from utils_tools_n_agents_common.telegram_client import send_message as telegram_send_message
 
 logger = logging.getLogger('measure_search_coverage')
 
-PROJECT_DIR = Path(__file__).resolve().parent.parent
 MAIN_SCRIPT = PROJECT_DIR / 'main.py'
 REPLAYS_DIR = tools_generic.RUN_DIR / 'replays'
 REPLAY_DIR_GLOB = 'job-ids-*'

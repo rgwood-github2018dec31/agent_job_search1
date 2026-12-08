@@ -51,12 +51,12 @@ from agentic_job_search.agent import (
     new_stage_stats,
     verify_extract,
 )
+from agentic_job_search.config import RUN_DIR
 from agentic_job_search.extract_openrouter import extract_job_page_openrouter
 from agentic_job_search.linkedin_page import HeaderCard, JobPage, header_card
 
 logger = logging.getLogger('replay_evidence')
 
-RUN_DIR = Path(__file__).parent.parent / 'run_dir'
 RAW_POSTINGS_DIR = RUN_DIR / 'raw_postings'
 # Captures copied out of raw_postings/ by scripts/pin_replay_corpus.py, which a run's retention pruning
 # (RAW_POSTINGS_RETENTION_DAYS) never touches: on 2026-10-30 a run pruned 84 of the 243 pages a

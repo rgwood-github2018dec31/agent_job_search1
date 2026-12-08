@@ -30,11 +30,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
 from agentic_job_search import location, salary
-from agentic_job_search.preferences import RUN_DIR
+from agentic_job_search.config import PROJECT_DIR, RUN_DIR
 
 logger = logging.getLogger('replay_salary_strict')
 
-REPO_ROOT = Path(__file__).parent.parent
 SALARY_MODULE_PATH = 'src/agentic_job_search/salary.py'
 REPORT_DIR = RUN_DIR / 'replays'
 # `[ \t]*`, never `\s*`: an empty field must not swallow the next line (backtest_location_gate.py).
@@ -46,7 +45,7 @@ READING_FIELDS = ('kind', 'minimum', 'maximum', 'currency', 'period')
 def load_old_salary_module(rev: str) -> types.ModuleType:
     '''The salary module as committed at `rev`, imported under another name.'''
     try:
-        source = subprocess.run(['git', 'show', f'{rev}:{SALARY_MODULE_PATH}'], cwd=REPO_ROOT, check=True,
+        source = subprocess.run(['git', 'show', f'{rev}:{SALARY_MODULE_PATH}'], cwd=PROJECT_DIR, check=True,
                                 capture_output=True, text=True).stdout
     except subprocess.CalledProcessError as ex:
         raise RuntimeError(f'git show {rev}:{SALARY_MODULE_PATH} failed ({ex.returncode}): {ex.stderr}') from ex

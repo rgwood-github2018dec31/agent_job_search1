@@ -67,7 +67,7 @@ from agentic_job_search import tools_generic as TG  # noqa: E402
 from bs4 import BeautifulSoup  # noqa: E402
 from job_path_drawing import path_flowables  # noqa: E402
 
-RUN_DIR = PROJECT_DIR / 'run_dir'
+RUN_DIR = C.RUN_DIR
 WRAP = 108
 # A notification step; traces written before 2026-11-12 recorded a follow-up's under kind `follow-up`.
 NOTIFICATION_STEP_KINDS = ('notification', 'follow-up')

@@ -43,10 +43,12 @@ from agentic_job_search.config import (
     MODEL_NAME_COMPANY_MATCH,
     ORGANIZATION_CONFIDENCE_MAX,
     PDF_PROMPT_MAX_CHARS,
+    PROJECT_DIR,
     RAW_POSTING_MAX_CHARS,
     RAW_POSTINGS_RETENTION_DAYS,
     RECRUITER_REPOST_MAX_PRIORS,
     RECRUITER_REPOST_WINDOW_DAYS,
+    RUN_DIR,
     SCRAPER_DATE_POSTED_LABEL,
     SCRAPER_DATE_POSTED_SECONDS,
     SCRAPER_EXPERIENCE_LABEL,
@@ -65,8 +67,6 @@ from agentic_job_search.triage import chat_openrouter
 
 console = Console()
 
-PROJECT_DIR = Path(__file__).parent.parent.parent  # src/agentic_job_search/ -> src/ -> project root
-RUN_DIR = PROJECT_DIR / 'run_dir'
 JOB_REQUIREMENTS_PATH = RUN_DIR / 'JOB_REQUIREMENTS.md'
 PROCESSED_JOBS_DIR = RUN_DIR / 'processed_jobs'
 # The page an extract was made from, kept so a figure it reports can be checked against its source.

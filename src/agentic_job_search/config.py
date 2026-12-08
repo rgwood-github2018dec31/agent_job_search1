@@ -1,4 +1,5 @@
 from http import HTTPStatus
+from pathlib import Path
 
 from utils_tools_n_agents_common.models import (
     ANTHROPIC_MODEL_NAME_LOW,
@@ -88,12 +89,17 @@ def is_mid_rated(rating: int) -> bool:
 # carries no information about whoever is running it. See preferences.example.yaml.
 
 # Local/remote LLM MCP tool servers (started via their scripts/start-tool-server.sh)
+# The project root (src/agentic_job_search/ -> src/ -> project root). Its folder name is the project's
+# name wherever one is shown, so a renamed checkout names itself correctly.
+PROJECT_DIR = Path(__file__).resolve().parent.parent.parent
+RUN_DIR = PROJECT_DIR / 'run_dir'
+
 LLM_LOCAL_MCP_URL = 'http://127.0.0.1:8002/mcp'
 LLM_OPENROUTER_MCP_URL = 'http://127.0.0.1:8006/mcp'
 # Caller identity tools_llm_local requires on every model-touching call (its run_dir/call_log.jsonl
 # is how "what keeps loading granite?" gets answered — Ollama's own log only says 127.0.0.1).
 # service_name names THIS program; each purpose slug names why one call is made.
-LLM_LOCAL_SERVICE_NAME = 'agent-job-search1'
+LLM_LOCAL_SERVICE_NAME = PROJECT_DIR.name.replace('_', '-')  # tools_llm_local wants lowercase kebab
 LLM_LOCAL_PURPOSE_TRIAGE = 'job-triage'
 LLM_LOCAL_PURPOSE_RATING = 'job-rating'
 LLM_LOCAL_PURPOSE_REFERENCE_SUMMARY = 'reference-summary'
@@ -938,6 +944,7 @@ PLAYWRIGHT_HEADLESS_SHELL_GLOB = 'chromium_headless_shell-*/*/chrome-headless-sh
 MINIMAL_ARCHIVE_PDF_TIMEOUT_SECONDS = 60
 
 SECONDS_PER_MINUTE = 60
+MINUTES_PER_HOUR = 60
 # Waiting for a freshly launched @playwright/mcp to answer: this many polls, this far apart. A
 # server that never answers raises rather than being handed back to fail later with no context.
 PLAYWRIGHT_MCP_READY_POLL_ATTEMPTS = 30

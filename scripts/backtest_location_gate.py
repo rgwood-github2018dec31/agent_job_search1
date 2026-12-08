@@ -115,7 +115,7 @@ async def main() -> int:
         print('Nothing to backtest. Configure them in run_dir/preferences.yaml first.')
         return 1
 
-    root = Path(__file__).parent.parent / 'run_dir'
+    root = preferences.RUN_DIR
     postings = load_postings(root)
     if not postings:
         print(f'No saved postings found under {root}/saved_jobs-*/')

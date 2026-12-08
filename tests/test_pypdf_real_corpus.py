@@ -22,8 +22,8 @@ from pathlib import Path
 
 import pytest
 from agentic_job_search import applied_organizations, tools_generic
+from agentic_job_search.config import RUN_DIR
 
-RUN_DIR = Path(__file__).resolve().parent.parent / 'run_dir'
 BASELINE_PATH = Path(__file__).resolve().parent / 'pypdf_corpus_baseline.json'
 
 # A modest sample keeps the test fast while still exercising several producers

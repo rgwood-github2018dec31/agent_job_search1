@@ -28,6 +28,7 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_DIR / 'src'))
 sys.path.insert(0, str(PROJECT_DIR / 'scripts'))
 
+from agentic_job_search import config as C  # noqa: E402
 from agentic_job_search import job_path  # noqa: E402
 from agentic_job_search import job_trace as T  # noqa: E402
 from job_path_drawing import path_flowables  # noqa: E402
@@ -35,7 +36,7 @@ from job_trace_report import UNICODE_FONTS_REGISTERED  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-RUN_DIR = PROJECT_DIR / 'run_dir'
+RUN_DIR = C.RUN_DIR
 RAW_POSTINGS_DIR = RUN_DIR / 'raw_postings'
 JOB_AUDITS_DIR = RUN_DIR / 'job_audits'
 TRACE_SUFFIX = '.trace.jsonl'

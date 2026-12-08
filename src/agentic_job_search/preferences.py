@@ -19,12 +19,10 @@ from typing import Any
 
 import yaml
 
-from agentic_job_search.config import COMPANY_BLACKLIST_EXPIRY_DAYS
+from agentic_job_search.config import COMPANY_BLACKLIST_EXPIRY_DAYS, PROJECT_DIR, RUN_DIR
 
 logger = logging.getLogger(__name__)
 
-PROJECT_DIR = Path(__file__).parent.parent.parent
-RUN_DIR = PROJECT_DIR / 'run_dir'
 PREFERENCES_PATH = RUN_DIR / 'preferences.yaml'
 EXAMPLE_PREFERENCES_PATH = PROJECT_DIR / 'preferences.example.yaml'
 _ISO_CURRENCY_RE = re.compile(r'[A-Z]{3}')
