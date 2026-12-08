@@ -197,6 +197,7 @@ src/agentic_job_search/
   salary.py                       # Salary reading: strict whole-string grammar, cached LLM (local fallback) for the rest; currency from location
   fx.py                           # Display-only currency conversion of a salary: daily rate table, fails open
   salary_estimate.py              # Model pay estimate for a notified posting with no salary; cached per job, gates nothing
+  role_languages_estimate.py      # Estimate Role Languages: the team's languages from the whole posting, cited; warns, and decides the remote would_not_live_here gate branch
   text_budget.py                  # Reported truncation: truncate_reported, pages_to_prompt, snippet
   cache_io.py                     # Fail-open load/save of the YAML-mapping caches (location, salary, salary_estimate, fx)
   tool_server.py                  # Wait Out Tool Server Outage: tells a down LLM tool server from a job's failure, polls until it is back
@@ -234,6 +235,7 @@ tests/
   test_cache_io.py                # cache_io fail-open contract: missing/empty/unreadable/non-mapping loads, unwritable saves
   test_linkedin_session.py        # Session check, the signed-out run gate, Telegram message split
   test_evidence.py                # Citation matching, LLM relocation, rejection
+  test_role_languages_estimate.py # Estimate Role Languages: citation, cache, failure; the location gate branch it decides
   test_posting_age.py             # Read Posting Age: strict shapes, the uncertain cue, cited model answer checks
   test_job_audit.py               # Job choice, render failure, report rendering (with reportlab)
   test_search_coverage.py         # Alert email parsing, harvest stream, coverage buckets, replay choice, report
@@ -256,6 +258,7 @@ run_dir/
   fx_rates_cache.yaml             # The day's exchange-rate table against compensation.convert_to
   pdf_ocr_cache.yaml              # Local OCR transcription per scanned PDF (sha256 of its content); may hold personal documents
   salary_estimate_cache.yaml      # Model pay estimate per job (bounds/currency/period/basis/model)
+  role_languages_estimate_cache.yaml  # Estimate Role Languages per job (status/languages/quotes/reason/model)
   company_identities.yaml         # Company identity per LinkedIn slug and per name (domain/parent/source); hand-editable, `source: manual` is kept
   applied_organizations.yaml      # Applied Organization per applied company: names (Stage 1's skip list), domains, slugs, each with its source; hand-editable
   organization_matches.yaml       # Search Organization answers per slug or name, with the options, step and reason; stale when the records change

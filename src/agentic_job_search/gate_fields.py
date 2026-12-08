@@ -76,7 +76,9 @@ DEFINITIONS = {
         'and neither does a country it leaves to the holder ("from anywhere within your country of residence", '
         '"from your home country"), which names no country. '
         '"area_wide" if any country of a multi-country area or list will do ("remote anywhere in the EU", "any '
-        f'EMEA country", "Canada, United Kingdom"), or anywhere in the world. "{NOT_KNOWN["residency_scope"]}" '
+        'EMEA country", "Canada, United Kingdom"), or anywhere in the world; also when a remote job\'s only '
+        'stated limit on where the holder lives is a time-zone overlap, required or preferred ("strong overlap '
+        f'with European time zones"), which names no country. "{NOT_KNOWN["residency_scope"]}" '
         'when the page does not settle it.'),
     'language_requirement': (
         'Languages the posting requires, comma-separated lowercase, e.g. "english, german". A language marked as '

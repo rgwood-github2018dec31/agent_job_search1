@@ -35,9 +35,9 @@ DEFAULT_PREFERENCES: dict[str, Any] = {
     'search_regions': [],           # [{'name':…, 'linkedin_location':…, 'geo_id':…}]; empty = unfiltered search
     'sponsorship_required_in': [],  # place names ('United States') where the user needs visa sponsorship; substring-matched, folded at the call site
     'languages': [],                # languages the user works in; empty = no language gate
+    'languages_without_local_warning': [],   # empty = `languages`
     # Ceiling for a posting WRITTEN IN a language outside `languages`. Inert while `languages`
     # is empty, like every other language rule.
-    'foreign_language_rating_cap': 3,
     'reject_required_degrees': [],  # e.g. ['master', 'phd']; empty = no education gate
     # WHERE A ROLE MAY BE ANCHORED, as three lists plus one for commuting. Purely geographic:
     # this asks "is this a place I would be", never anything about the language spoken there
@@ -286,9 +286,12 @@ def languages() -> tuple[str, ...]:
     return tuple(str(lang).lower() for lang in load_preferences()['languages'])
 
 
-def foreign_language_rating_cap() -> int:
-    '''Highest rating a posting written in a language outside `languages` can receive.'''
-    return int(load_preferences()['foreign_language_rating_cap'])
+def languages_without_local_warning() -> tuple[str, ...]:
+    '''Lowercase languages whose places, or whose statement as the team's language, silence the local-language
+    warning; defaults to `languages`. A place's language the user works in is still daily life the user would
+    rather be told about (the user's rule, 2026-12-07: warn unless the posting says the team works in English).'''
+    configured = load_preferences().get('languages_without_local_warning')
+    return tuple(str(lang).lower() for lang in configured) if configured else languages()
 
 
 def rejected_degrees() -> tuple[str, ...]:

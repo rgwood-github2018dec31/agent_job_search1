@@ -299,7 +299,7 @@ LANGUAGE_SHARE_MIN = 0.05
 LANGUAGE_SHARE_MAX = 4
 
 
-def _language_shares(raw: Any) -> dict[str, float]:
+def language_shares(raw: Any) -> dict[str, float]:
     """The model's spoken-language distribution, normalised to fractions that add to exactly 1.
 
     Anything that is not a positive number is dropped and keys are folded to lowercase -- they are
@@ -364,7 +364,7 @@ def _coerce(raw: dict) -> dict[str, Any]:
         'countries': countries,
         'regions': regions,
         'broad_area': bool(raw.get('broad_area')),
-        'likely_spoken_languages': _language_shares(raw.get('likely_spoken_languages')),
+        'likely_spoken_languages': language_shares(raw.get('likely_spoken_languages')),
         # Proper names, deliberately NOT lowercased: they are matched case-sensitively against the
         # user's lists. Deduped preserving order so the cache file stays stable.
         'place_names': list(dict.fromkeys(

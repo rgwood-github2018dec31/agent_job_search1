@@ -1232,6 +1232,15 @@ MODEL_NAME_GATE_FIELDS = MODEL_NAME_SINGLE_TURN
 GATE_FIELDS_TEMPERATURE = 0.0
 # A malformed or failed reply is asked again: such replies came right on the next try 9 of 9 times.
 GATE_FIELDS_ATTEMPTS = 2
+# Estimate Role Languages (role_languages_estimate.py): the languages the team works in, judged from the
+# whole posting with cited passages. Warns, and decides one branch of the location gate (a remote job,
+# silent on residence, in a place on would_not_live_here; 2026-12-07).
+MODEL_NAME_ROLE_LANGUAGES_ESTIMATE = MODEL_NAME_SINGLE_TURN
+ROLE_LANGUAGES_ESTIMATE_TEMPERATURE = 0.0
+ROLE_LANGUAGES_ESTIMATE_ATTEMPTS = 2
+# The page text sent; a longer page is cut from the middle with a warning. The longest of 179 retained
+# pages was 15,112 chars (2026-12-07).
+ROLE_LANGUAGES_ESTIMATE_TEXT_MAX_CHARS = 16_000
 # Read Posting Age (posting_age.py): when the strict regex finds no age on the page but the header
 # mentions one, this model quotes the page's words for it; code verifies the quote and parses it.
 MODEL_NAME_POSTING_AGE = MODEL_NAME_SINGLE_TURN

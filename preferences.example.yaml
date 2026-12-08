@@ -35,20 +35,21 @@ search_regions:
 # Leave empty if you are authorized everywhere you search.
 sponsorship_required_in: []
 
-# Languages you can work in, lowercase. This list drives three separate rules, all of them off
-# while it is empty:
+# Languages you can work in, lowercase. This list drives these rules, all of them off while it
+# is empty:
 #   1. A posting that explicitly REQUIRES another language is auto-rejected, RATING_AUTO_REJECT in config.py (hard rule).
-#   2. A posting WRITTEN IN another language is capped at `foreign_language_rating_cap` below.
-#   3. A job whose location IMPLIES a different working language (English JD in Montreal or
-#      Madrid) gets a warning — never a rejection. That language comes from the location alone,
-#      via the cached geography classifier; the posting is never asked about it.
+#   2. A posting WRITTEN IN another language is auto-rejected too (hard rule).
+#   3. A remote job in a place on `locations.would_not_live_here`, whose posting does not say where
+#      you must live, is rejected when its team does not work in one of these languages (the
+#      posting's stated working language, else a cited model estimate from the whole posting).
 languages:
   - english
 
-# Highest rating a posting written in a language outside `languages` can receive. Like the hybrid
-# cap this is a ceiling, not a rejection: the job is still saved and auditable, it just cannot
-# reach the notification threshold (RATING_NOTIFICATION_THRESHOLD in config.py).
-foreign_language_rating_cap: 3
+# A job whose location IMPLIES a working language outside this list (English JD in Montreal or
+# Madrid) gets a warning — never a rejection — unless the posting says the team works in one of
+# these. Empty = the same as `languages`. Set it to a narrower list when you work in a language
+# but still want to hear that a job is in a place that speaks it.
+languages_without_local_warning: []
 
 # Degree levels that auto-reject when a posting states them as a HARD requirement.
 # Valid values: master, phd. Leave empty if an advanced degree is not a blocker for you.

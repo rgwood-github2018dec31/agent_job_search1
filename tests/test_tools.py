@@ -37,6 +37,7 @@ from agentic_job_search import (
     triage,
 )
 from agentic_job_search import tools_generic as tools
+from agentic_job_search.config import PROJECT_DIR
 from claude_agent_sdk import ResultMessage, SdkMcpTool
 from fakes import chat_reply, openrouter_tool_reply
 from utils_tools_n_agents_common.models import (
@@ -5955,11 +5956,16 @@ def test_language_share_text_percentages_add_to_100():
     assert agent.language_share_text({}) == ''
 
 
-def test_apply_rating_caps_caps_foreign_language_posting():
-    extract = _make_extract(posting_language='french')
-    rating, reason = agent.apply_rating_caps(extract, 4)
-    assert rating == preferences.foreign_language_rating_cap()
-    assert 'french' in reason and 'written in' in reason
+async def test_a_posting_written_in_a_foreign_language_is_rejected():
+    '''The user's rule (2026-12-07); a cap at 3 until then.'''
+    reason = await agent.apply_hard_rules(_make_candidate(), _make_extract(posting_language='french'))
+    assert reason == 'posting written in an unsupported language: french'
+    assert agent._hard_rule_category(reason) == 'hard_ruled_language'
+    assert await agent.apply_hard_rules(_make_candidate(), _make_extract(posting_language='english')) is None
+
+
+def test_apply_rating_caps_never_caps_on_the_posting_language():
+    assert agent.apply_rating_caps(_make_extract(posting_language='french'), 4) == (4, '')
 
 
 def test_apply_rating_caps_leaves_english_posting_alone():
@@ -5975,15 +5981,11 @@ def test_apply_rating_caps_likely_spoken_languages_alone_never_cap():
     assert agent.apply_rating_caps(_make_extract(likely_spoken_languages={'french': 1.0}), 5) == (5, '')
 
 
-def test_apply_rating_caps_applies_lowest_cap_and_reports_every_reason(monkeypatch):
-    monkeypatch.setattr(preferences, 'foreign_language_rating_cap', lambda: 2)
-    extract = _make_extract(
-        location='Netherlands (Hybrid - 2-3 days onsite)', posting_language='dutch',
-    )
+def test_apply_rating_caps_reports_the_hybrid_cap():
+    extract = _make_extract(location='Netherlands (Hybrid - 2-3 days onsite)')
     rating, reason = agent.apply_rating_caps(extract, 5)
-    assert rating == 2
+    assert rating == preferences.hybrid_rating_cap()
     assert 'not an acceptable hybrid location' in reason
-    assert 'written in dutch' in reason
 
 
 def test_build_deterministic_warnings_flags_foreign_posting_language():
@@ -6025,7 +6027,7 @@ def test_format_extract_text_omits_empty_language_fields():
     assert 'Likely spoken languages:' not in text
 
 
-def test_valtech_regression_french_posting_is_capped_and_warned():
+async def test_valtech_regression_french_posting_is_rejected_and_warned():
     """The 2026-08-11 Valtech posting: a French JD ('Scientifique principal des donnees en IA')
     the extractor handed back as English prose, with location 'Canada (Remote)' and
     language_requirement 'english'. It was rated 4/5 and notified. It must now cap below the
@@ -6036,9 +6038,8 @@ def test_valtech_regression_french_posting_is_capped_and_warned():
         language_requirement='english', posting_language='french',
         description='Senior individual contributor role in data science and applied AI.',
     )
-    rating, reason = agent.apply_rating_caps(extract, 4)
-    assert rating < 4
-    assert 'written in french' in reason
+    assert await agent.apply_hard_rules(_make_candidate(), extract) == (
+        'posting written in an unsupported language: french')
 
     warnings = agent.build_deterministic_warnings(_make_candidate(), extract)
     assert any('Posting written in French' in w for w in warnings)
@@ -6087,14 +6088,14 @@ def test_hybrid_in_an_area_wide_posting_is_not_marginal():
     assert _language_bullets(extract) == ['Likely spoken languages: spanish 100% — Madrid, Spain (Hybrid)']
 
 
-def test_a_stated_english_working_language_still_warns_the_local_language():
-    """The JD decides the team's language; the place still decides daily life. Silencing the
-    location once the JD stated English hid Lucentive's Portuguese hub (2026-10-26)."""
+def test_a_stated_english_working_language_silences_the_local_language():
+    """The user's rule (2026-12-07): warn unless the posting says the team works in English. From
+    2026-10-26 until then the place still warned (Lucentive's Portuguese hub)."""
     extract = _make_extract(
         location='Berlin, Germany (Hybrid)', workplace_type='hybrid', description=_NEUTRAL_DESCRIPTION,
         likely_spoken_languages={'german': 1.0}, stated_working_language='english',
     )
-    assert _language_bullets(extract) == ['Local language: german 100% — Berlin, Germany (Hybrid)']
+    assert _language_bullets(extract) == []
     text = agent.format_extract_text(_make_candidate(), extract)
     assert 'Stated working language: english' in text
     assert 'Likely spoken languages: german 100% (local; posting states working language: english)' in text
@@ -6121,17 +6122,14 @@ def test_a_language_requirement_turns_the_location_guess_into_a_local_language()
 
 def test_lucentive_english_team_at_a_portugal_hub():
     """Job 4481299924 (2026-10-21): the JD states English, the hub's languages are Portuguese 70%,
-    and the role is remote EU-wide. It warned nothing. Now the local language warns, marked
-    marginal, and the stated English is said outright as a strength."""
+    and the role is remote EU-wide. The stated English is said outright as a strength; since 2026-12-07
+    it also silences the local-language warning, which warned from 2026-10-26."""
     extract = _make_extract(
         location='Remote (EU-based; CET overlap; Portugal hub)', workplace_type='remote',
         description=_NEUTRAL_DESCRIPTION, likely_spoken_languages={'portuguese': 0.7, 'english': 0.3},
         stated_working_language='english', residency_scope='area_wide',
     )
-    assert _language_bullets(extract) == [
-        'Local language (marginal — remote across a multilingual area): portuguese 70%, english 30% '
-        '— Remote (EU-based; CET overlap; Portugal hub)'
-    ]
+    assert _language_bullets(extract) == []
     assert agent.deterministic_pros(extract) == ['Team works in English (stated in posting)']
 
 
@@ -7636,41 +7634,41 @@ def test_classifier_keeps_country_names_proper():
     assert coerced['likely_spoken_languages'] == {'spanish': 1.0}
 
 
-def test_language_shares_normalise_to_exactly_one():
+def testlanguage_shares_normalise_to_exactly_one():
     '''Fractions or percentages, three ways or one, the stored distribution adds to 1.
 
     A model answering 60/40 and one answering 0.6/0.4 must give the same answer, and a split of
     thirds must not read 0.33+0.33+0.33 -- a distribution that does not add up is the kind of quiet
     wrongness this field exists to remove.
     '''
-    assert location._language_shares({'german': 60, 'english': 40}) == {'german': 0.6, 'english': 0.4}
-    assert location._language_shares({'german': 0.6, 'english': 0.4}) == {'german': 0.6, 'english': 0.4}
-    assert location._language_shares({'german': 3, 'english': 1}) == {'german': 0.75, 'english': 0.25}
-    assert sum(location._language_shares({'a': 1, 'b': 1, 'c': 1}).values()) == 1.0
+    assert location.language_shares({'german': 60, 'english': 40}) == {'german': 0.6, 'english': 0.4}
+    assert location.language_shares({'german': 0.6, 'english': 0.4}) == {'german': 0.6, 'english': 0.4}
+    assert location.language_shares({'german': 3, 'english': 1}) == {'german': 0.75, 'english': 0.25}
+    assert sum(location.language_shares({'a': 1, 'b': 1, 'c': 1}).values()) == 1.0
 
 
-def test_language_shares_drop_noise_cap_the_count_and_keep_the_total():
+def testlanguage_shares_drop_noise_cap_the_count_and_keep_the_total():
     '''A share below LANGUAGE_SHARE_MIN is noise, at most LANGUAGE_SHARE_MAX survive largest first.
 
     What is dropped is handed to what remains: 0.97 + a dropped 0.02 must still be 1.0, not 0.97.
     '''
-    assert location._language_shares({'a': 0.97, 'b': 0.02, 'c': 0.01}) == {'a': 1.0}
-    top = location._language_shares({'a': 0.4, 'b': 0.3, 'c': 0.2, 'd': 0.06, 'e': 0.04})
+    assert location.language_shares({'a': 0.97, 'b': 0.02, 'c': 0.01}) == {'a': 1.0}
+    top = location.language_shares({'a': 0.4, 'b': 0.3, 'c': 0.2, 'd': 0.06, 'e': 0.04})
     assert list(top) == ['a', 'b', 'c', 'd'], 'largest first, e (0.04) dropped as noise'
     assert sum(top.values()) == 1.0
 
 
-def test_language_shares_drop_what_names_or_weighs_nothing():
+def testlanguage_shares_drop_what_names_or_weighs_nothing():
     '''A zero share, or a share that names no language, is dropped: that is an answer, not junk.'''
     for empty in ({}, {'german': 0}, {'': 1}):
-        assert location._language_shares(empty) == {}, empty
+        assert location.language_shares(empty) == {}, empty
 
 
 @pytest.mark.parametrize('junk', [[], 'german', None, 1.0, {'german': 'lots'}, {'german': True}])
-def test_language_shares_raise_on_a_wrong_type(junk):
+def testlanguage_shares_raise_on_a_wrong_type(junk):
     '''A wrong-typed answer raises: read as {} it was cached as if the model had said "no language".'''
     with pytest.raises(ValueError):
-        location._language_shares(junk)
+        location.language_shares(junk)
 
 
 async def test_review_skips_rather_than_rebuilds_a_corrupt_file(monkeypatch):
@@ -10686,7 +10684,7 @@ def test_every_python_module_is_tracked_by_git():
 
     An ignored file is caught by the same check, since `git ls-files` omits those too.
     """
-    repo_root = Path(agent.__file__).parent.parent.parent
+    repo_root = PROJECT_DIR
     if _git(repo_root, 'rev-parse', '--is-inside-work-tree').returncode != 0:
         pytest.skip(f'{repo_root} is not a git work tree (installed package or source tarball)')
 
@@ -13797,3 +13795,14 @@ def test_query_generation_is_told_which_queries_repeat_others():
     text = agent.build_query_generation_instructions()
     assert '"Staff AI Engineer" 12%' in text
     assert 'DIFFERENT role family' in text
+
+
+def test_a_spoken_language_outside_languages_without_local_warning_still_warns(monkeypatch):
+    '''The user works in Spanish, yet a job in Madrid still says the place speaks Spanish (2026-12-07).'''
+    monkeypatch.setattr(preferences, 'languages', lambda: ('english', 'spanish'))
+    monkeypatch.setattr(preferences, 'languages_without_local_warning', lambda: ('english',))
+    extract = _make_extract(location='Madrid, Spain (Remote)', workplace_type='remote', description=_NEUTRAL_DESCRIPTION,
+                            likely_spoken_languages={'spanish': 1.0})
+    assert _language_bullets(extract) == ['Likely spoken languages: spanish 100% — Madrid, Spain (Remote)']
+    extract['stated_working_language'] = 'english'
+    assert _language_bullets(extract) == []

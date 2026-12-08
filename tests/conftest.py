@@ -24,6 +24,7 @@ from agentic_job_search import (
     location_review,
     organization_search,
     posting_age,
+    role_languages_estimate,
     salary,
     salary_estimate,
     scrape_openrouter,
@@ -53,7 +54,6 @@ TEST_PREFERENCES = {
     ],
     'sponsorship_required_in': ['United States'],
     'languages': ['english'],
-    'foreign_language_rating_cap': 3,
     'reject_required_degrees': ['master', 'phd'],
     # Fictional places, so no test can depend on the real classifier or on real geography.
     # 'Blockedland' is on the deny list; 'Testville'/'Exampleton' are exempt; anything else
@@ -213,7 +213,7 @@ def fake_classify(text):
     return {
         'countries': countries, 'regions': regions, 'broad_area': broad,
         # The stub answers with a CERTAIN distribution. The split is exercised where it belongs --
-        # against `_language_shares` and the warning threshold -- not by faking one here.
+        # against `language_shares` and the warning threshold -- not by faking one here.
         'likely_spoken_languages': {language: 1.0} if language else {},
         'place_names': list(dict.fromkeys(place_names)),
         'source': 'stub',
@@ -465,6 +465,21 @@ def _isolated_salary_estimate_cache(monkeypatch, tmp_path):
     """No test may read or write the developer's real run_dir/salary_estimate_cache.yaml."""
     monkeypatch.setattr(salary_estimate, 'SALARY_ESTIMATE_CACHE_PATH', tmp_path / 'salary_estimate_cache.yaml')
     monkeypatch.setattr(salary_estimate, '_cache', {})
+
+
+@pytest.fixture(autouse=True)
+def _isolated_role_languages_estimate(monkeypatch, tmp_path):
+    '''No test may read or write run_dir/role_languages_estimate_cache.yaml, or ask the real model.
+
+    The estimate fails open (no estimate), so a raising stub would pass quietly: a test that needs an
+    answer replaces `chat_openrouter_tool` itself.'''
+    async def _no_model(*args, **kwargs):
+        raise AssertionError('a unit test tried to ask the OpenRouter MCP server for role languages')
+
+    monkeypatch.setattr(role_languages_estimate, 'ROLE_LANGUAGES_ESTIMATE_CACHE_PATH',
+                        tmp_path / 'role_languages_estimate_cache.yaml')
+    monkeypatch.setattr(role_languages_estimate, '_cache', {})
+    monkeypatch.setattr(role_languages_estimate, 'chat_openrouter_tool', _no_model)
 
 
 @pytest.fixture(autouse=True)

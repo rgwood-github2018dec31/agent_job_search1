@@ -16,7 +16,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, aclosing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, NoReturn
@@ -104,6 +104,7 @@ from agentic_job_search.config import (
     LOCATION_GUESS_REASON_MAX_CHARS,
     MAX_REFERENCE_JOBS,
     MAX_SEARCH_QUERIES,
+    MINUTES_PER_HOUR,
     MODEL_NAME_EXTRACTOR,
     MODEL_NAME_QUERY,
     MODEL_NAME_RATING,
@@ -212,6 +213,7 @@ from agentic_job_search.linkedin_signed_out import (
 )
 from agentic_job_search.location import classify_location, is_eu_member, location_token_matches
 from agentic_job_search.posting_age import ask_posting_age
+from agentic_job_search.role_languages_estimate import estimate_role_languages
 from agentic_job_search.salary import (
     CURRENCY_SOURCE_LLM,
     CURRENCY_SOURCE_LOCATION,
@@ -3614,13 +3616,21 @@ def format_extract_text(candidate: dict, extract: dict) -> str:
         lines.append(f"Posting written in: {extract['posting_language']}")
     if extract.get('stated_working_language'):
         lines.append(f"Stated working language: {extract['stated_working_language']}")
+    if estimated := verified_role_languages(extract):
+        lines.append(f'Expected team languages: {language_share_text(estimated)} '
+                     '(model estimate from the whole posting)')
     # The JD decides the working language. The location's languages are still shown, marked local,
-    # because they say what daily life there is in (Lucentive, 2026-10-26).
+    # because they say what daily life there is in (Lucentive, 2026-10-26). A language the posting
+    # only REQUIRES is said as such: "English level: fluent" is asked of Polish-speaking teams too, and
+    # telling the rater the posting "states" it as the working language overstated it (Exadel, 2026-12-07).
     if shares := extract.get('likely_spoken_languages'):
         notes = []
-        if posting_states_working_language(extract):
-            stated = extract.get('stated_working_language') or extract.get('language_requirement')
+        if stated := extract.get('stated_working_language'):
             notes.append(f'local; posting states working language: {stated}')
+        elif required := extract.get('language_requirement'):
+            notes.append(f'local; posting requires: {required}')
+        elif estimated:
+            notes.append('local')
         if working_language_is_marginal(extract):
             notes.append('marginal: remote across a multilingual area')
         suffix = f" ({'; '.join(notes)})" if notes else ''
@@ -3717,6 +3727,13 @@ async def apply_hard_rules(candidate: dict, extract: dict) -> str | None:
             return fired('language', f'requires unsupported language: {", ".join(unsupported)}',
                          language_requirement=extract.get('language_requirement', ''))
     passed('language', language_requirement=extract.get('language_requirement', ''))
+    # A posting WRITTEN in a language the user does not work in (the user's rule, 2026-12-07; a rating
+    # cap at `foreign_language_rating_cap` until then). The Valtech posting, a French JD rated 4/5
+    # after the extractor translated it, is why this is not left to the rater.
+    if written_in := foreign_posting_language(extract):
+        return fired('posting_language', f'posting written in an unsupported language: {written_in}',
+                     posting_language=extract.get('posting_language', ''))
+    passed('posting_language', posting_language=extract.get('posting_language', ''))
     # Where the role is ANCHORED, and separately whether the JD demands a move. A bare location is
     # NOT a residency requirement — "Germany (Remote)" means the role sits in Germany and you could
     # live anywhere in the EU — so the two are judged apart, on different fields.
@@ -3815,6 +3832,28 @@ def posting_states_working_language(extract: dict) -> bool:
     )
 
 
+def verified_role_languages(extract: dict) -> dict[str, float]:
+    '''The team's languages from a verified Estimate Role Languages, or {} when there is none.'''
+    estimate = extract.get('role_languages_estimate') or {}
+    return dict(estimate.get('languages') or {}) if estimate.get('status') == 'verified' else {}
+
+
+def team_speaks_user_language(extract: dict) -> bool | None:
+    '''Whether the team works in a language the user works in, or None when nothing says.
+
+    The posting's stated working language decides first; then a verified Estimate Role Languages, at
+    WORKING_LANGUAGE_MIN_KNOWN_MASS. A language the posting only requires decides nothing: it is asked of
+    teams that work in the local language too (Exadel, 2026-12-07). True under neutral defaults (no
+    `languages` configured), so the location gate branch built on it is inert there.
+    '''
+    stated = str(extract.get('stated_working_language') or '').strip()
+    if stated and preferences.languages():
+        return not _unsupported_language(stated)
+    if estimated := verified_role_languages(extract):
+        return known_language_mass(estimated) >= WORKING_LANGUAGE_MIN_KNOWN_MASS
+    return None
+
+
 def working_language_is_marginal(extract: dict) -> bool:
     """True for a remote job offered across a multi-country area.
 
@@ -3826,11 +3865,29 @@ def working_language_is_marginal(extract: dict) -> bool:
     )
 
 
-def location_languages_warn(extract: dict) -> bool:
-    """True when the user's own languages hold less than WORKING_LANGUAGE_MIN_KNOWN_MASS of the
+def place_languages_are_foreign(extract: dict) -> bool:
+    """True when `languages_without_local_warning` holds less than WORKING_LANGUAGE_MIN_KNOWN_MASS of the
     location's likely spoken languages. False when there are none, or none are configured."""
     shares = extract.get('likely_spoken_languages') or {}
-    return bool(shares) and known_language_mass(shares) < WORKING_LANGUAGE_MIN_KNOWN_MASS
+    exempt = preferences.languages_without_local_warning()
+    return bool(shares) and bool(exempt) and sum(
+        fraction for language, fraction in shares.items() if _language_is_known(language, exempt)
+    ) < WORKING_LANGUAGE_MIN_KNOWN_MASS
+
+
+def posting_states_exempt_working_language(extract: dict) -> bool:
+    '''True when the posting says the team works in a language on `languages_without_local_warning`.'''
+    stated = str(extract.get('stated_working_language') or '').strip().lower()
+    return bool(stated) and any(language in stated for language in preferences.languages_without_local_warning())
+
+
+def location_languages_warn(extract: dict) -> bool:
+    """True when the place's languages are foreign and the posting does not say the team works in English.
+
+    The user's rule (2026-12-07): keep the warning unless the posting says the team works in English, or the
+    place is English-speaking. Until then a stated English kept a `Local language:` warning beside the
+    `Team works in English` strength (Lucentive, 2026-10-26)."""
+    return place_languages_are_foreign(extract) and not posting_states_exempt_working_language(extract)
 
 
 def working_language_warnings(extract: dict) -> list[str]:
@@ -3847,11 +3904,16 @@ def working_language_warnings(extract: dict) -> list[str]:
     stated_by_posting = posting_states_working_language(extract)
     if stated_by_posting and (stated := _unsupported_language(extract.get('stated_working_language', ''))):
         warnings.append(f'Working language: {stated.title()} (stated in posting)')
+    estimated = verified_role_languages(extract)
+    if estimated and known_language_mass(estimated) < WORKING_LANGUAGE_MIN_KNOWN_MASS:
+        warnings.append(f'Expected team languages (model estimate from posting): {language_share_text(estimated)}')
+    if extract.get('location_gate_needs_team_language') and team_speaks_user_language(extract) is None:
+        warnings.append('Team language unknown — location gate not applied (remote, in a place on would_not_live_here)')
     if not location_languages_warn(extract):
         return warnings
     location = extract.get('location') or 'location not stated'
     spoken = language_share_text(extract['likely_spoken_languages'])
-    label = 'Local language' if stated_by_posting else 'Likely spoken languages'
+    label = 'Local language' if stated_by_posting or estimated else 'Likely spoken languages'
     marginal = ' (marginal — remote across a multilingual area)' if working_language_is_marginal(extract) else ''
     warnings.append(f'{label}{marginal}: {spoken} — {location}')
     return warnings
@@ -3864,10 +3926,17 @@ def deterministic_pros(extract: dict) -> list[str]:
     own languages warn. The warning alone read as if the job were in Portuguese; the user wants
     the stated English said outright, as a strength (2026-10-26).
     """
-    stated = str(extract.get('stated_working_language') or '').strip()
-    if not stated or not preferences.languages() or _unsupported_language(stated) or not location_languages_warn(extract):
+    if not preferences.languages() or not place_languages_are_foreign(extract):
         return []
-    return [f'Team works in {stated.title()} (stated in posting)']
+    stated = str(extract.get('stated_working_language') or '').strip()
+    if stated:
+        return [] if _unsupported_language(stated) else [f'Team works in {stated.title()} (stated in posting)']
+    estimated = verified_role_languages(extract)
+    if not estimated or known_language_mass(estimated) < WORKING_LANGUAGE_MIN_KNOWN_MASS:
+        return []
+    known = preferences.languages()
+    top = max((item for item in estimated.items() if _language_is_known(item[0], known)), key=lambda item: item[1])
+    return [f'Team likely works in {top[0].title()} (model estimate)']
 
 
 def merge_pros(deterministic: list[str], llm_pros: list[str]) -> list[str]:
@@ -4059,7 +4128,8 @@ def location_guess_notification(rows: list[tuple[str, str, str]]) -> str:
     return '\n'.join(lines)
 
 
-async def rejected_location(text: str, *, residency_spare: str = 'none') -> str:
+async def rejected_location(text: str, *, residency_spare: str = 'none',
+                            team_speaks_user_language: bool | None = None) -> str:
     """The `would_not_live_here` entry `text` is rejected on, or '' to keep it.
 
     Purely geographic. This deliberately reads NO language field: an earlier design rejected on
@@ -4086,7 +4156,11 @@ async def rejected_location(text: str, *, residency_spare: str = 'none') -> str:
       - 'none'     — judge the anchor (hybrid/on-site, or the JD pins residence to it)
       - 'any_area' — the JD offers a multi-country area; keep, exactly like `broad_area`
       - 'eu_only'  — the JD is silent; keep IF every named country is an EU member state, because
-                     an EU anchor implies work rights the user has and a UK or Serbian one does not
+                     an EU anchor implies work rights the user has and a UK or Serbian one does not.
+                     Except (the user's rule, 2026-12-07): when every one of those countries is on
+                     `would_not_live_here` and `team_speaks_user_language` is False, reject. A silent
+                     "Poland (Remote)" whose team works in Polish is a job in Poland. None (nothing
+                     says) keeps the job; the caller warns that the gate was not applied.
     """
     # Whitespace only. The text is NOT lowercased any more: the lists hold proper names ('Málaga',
     # not 'malaga') and are matched against the text as written. `classify_location` is unaffected
@@ -4122,11 +4196,25 @@ async def rejected_location(text: str, *, residency_spare: str = 'none') -> str:
     if residency_spare == 'any_area':
         return ''
     countries_named = facts.get('countries') or []
+    deny_tokens = preferences.would_not_live_here()
+
+    def _denied(country: str) -> str:
+        # Against the country AND, when only one is named, the other names it goes by -- so a
+        # posting saying 'Praha, Czech Republic' is denied by a list saying 'Czechia'.
+        names = [country, *(place_names if len(countries_named) == 1 else ())]
+        return next(
+            (token for token in deny_tokens
+             if any(location_token_matches(token, name) for name in names)), '',
+        )
+
     if residency_spare == 'eu_only' and countries_named and all(
         is_eu_member(country) for country in countries_named
     ):
+        if team_speaks_user_language is False and all(denials := [_denied(c) for c in countries_named]):
+            # No word "language" here: _hard_rule_category is an ordered substring dispatcher.
+            known = ' or '.join(name.title() for name in preferences.languages())
+            return f'{denials[0]} — remote, and the team does not work in {known}'
         return ''
-    deny_tokens = preferences.would_not_live_here()
 
     if not countries_named:
         # The classifier resolved no country, so there is nothing to reason about per-country --
@@ -4136,15 +4224,6 @@ async def rejected_location(text: str, *, residency_spare: str = 'none') -> str:
              if location_token_matches(token, haystack)
              or any(location_token_matches(token, name) for name in place_names)),
             '',
-        )
-
-    def _denied(country: str) -> str:
-        # Against the country AND, when only one is named, the other names it goes by -- so a
-        # posting saying 'Praha, Czech Republic' is denied by a list saying 'Czechia'.
-        names = [country, *(place_names if len(countries_named) == 1 else ())]
-        return next(
-            (token for token in deny_tokens
-             if any(location_token_matches(token, name) for name in names)), '',
         )
 
     # Rejected only when EVERY country on offer is one you would not live in -- "Spain or the
@@ -4237,12 +4316,21 @@ async def location_rejection_reason(extract: dict) -> str:
     asserting a categorical requirement rather than code inferring one from a location string.
     """
     spare = residency_spare(extract)
-    reason = await rejected_location(extract.get('location', ''), residency_spare=spare)
+    reason = await rejected_location(extract.get('location', ''), residency_spare=spare,
+                                     team_speaks_user_language=team_speaks_user_language(extract))
     if not reason or spare != 'none' or derive_residency_scope(extract) != 'country_only':
         return reason
     # No 'relocation required' and no 'language' in this suffix: _hard_rule_category is an ordered
     # substring dispatcher and either phrase would misbucket the funnel counter.
     return f'{reason} — residency pinned to the anchor country'
+
+
+async def location_gate_needs_team_language(extract: dict) -> bool:
+    '''True when the location gate's answer depends on the team's language: a remote job, silent on
+    residence, anchored only in EU countries on `would_not_live_here` (see `rejected_location`).'''
+    spare = residency_spare(extract)
+    return spare == 'eu_only' and bool(await rejected_location(
+        extract.get('location', ''), residency_spare=spare, team_speaks_user_language=False))
 
 
 def apply_rating_caps(extract: dict, rating: int) -> tuple[int, str]:
@@ -4267,12 +4355,6 @@ def apply_rating_caps(extract: dict, rating: int) -> tuple[int, str]:
         caps.append((
             preferences.hybrid_rating_cap(),
             f'{workplace_type} in {location} (not an acceptable hybrid location)',
-        ))
-
-    if language := foreign_posting_language(extract):
-        caps.append((
-            preferences.foreign_language_rating_cap(),
-            f'posting written in {language}',
         ))
 
     applicable = [(cap, reason) for cap, reason in caps if rating > cap]
@@ -5159,6 +5241,21 @@ async def _save_job(candidate: dict, rating: int, summary: str, content: str) ->
     job_trace.record('saved', rating=rating, summary=summary, content=content, result=saved)
 
 
+async def resolve_role_languages(candidate: dict, extract: dict, page: JobPage | None, stats: dict) -> None:
+    '''Estimate Role Languages, in place, when the location gate depends on it or the place's languages
+    would warn, and the posting states no working language. Sets `location_gate_needs_team_language`
+    and, when asked, `role_languages_estimate`.'''
+    extract['location_gate_needs_team_language'] = await location_gate_needs_team_language(extract)
+    if page is None or str(extract.get('stated_working_language') or '').strip():
+        return
+    if not (extract['location_gate_needs_team_language'] or place_languages_are_foreign(extract)):
+        return
+    estimate = await estimate_role_languages(
+        candidate, extract, page.model_text, page.header.location or page.listed_location, page.header.workplace,
+        stats)
+    extract['role_languages_estimate'] = asdict(estimate)
+
+
 async def resolve_extract_fields(extract: dict, salary_stats: dict) -> tuple[str, dict]:
     """Resolve once, in place, what the rater's input and the sync checks read off an extract.
 
@@ -5515,6 +5612,7 @@ async def _evaluate_candidates(
             if page is not None and page.company_slug:
                 extract['posting_company_url'] = company_page_url(page.company_slug)
             raw_residency_scope, geography = await resolve_extract_fields(extract, stage_stats['salary'])
+            await resolve_role_languages(candidate, extract, page, stage_stats['extraction'])
             extract_text = format_extract_text(candidate, extract)
             # A location classified just now (not from the cache) is shown here rather than on a
             # line of its own; salary.py's classified line is likewise DEBUG, since `->kind=` and
@@ -6654,12 +6752,11 @@ async def run_non_interactive(browser_mode: str = 'headless', audit: bool = Fals
         f'  - {name}: ${stats["cost"]:.4f}' for name, stats in stage_stats.items()
     )
     stats_lines = [
-        'Job search run complete',
+        f'{PROJECT_DIR.name}: Run complete - Jobs ≥ 4: {num_high_rated} '
+        f'in {elapsed_mins / MINUTES_PER_HOUR:.2f}h',
         f'• Queries ({len(queries)}):\n{query_lines}',
         f'• Candidates found: {len(candidates)}',
         f'• Jobs saved: {num_evaluated}',
-        f'• Jobs rated ≥4: {num_high_rated}',
-        f'• Elapsed: {elapsed_mins:.1f} min',
         f'• Cost by stage:\n{stage_cost_lines}',
         f'• Total cost: ${total_cost:.4f}',
     ]

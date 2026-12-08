@@ -234,3 +234,9 @@ async def test_the_header_facts_sentence_itself_grounds_nothing(monkeypatch, cou
     _fake_chat(monkeypatch, replies)
     answers = await gate_fields.ask_gate_fields({}, {}, _page(), {})
     assert answers['language_requirement'].rejected
+
+
+def test_a_time_zone_only_limit_is_defined_as_area_wide():
+    '''whizdom.ai 4484622049 (2026-11-12): "strong overlap with European time zones" names no country.'''
+    definition = gate_fields.DEFINITIONS['residency_scope']
+    assert 'time-zone overlap' in definition and '"area_wide"' in definition

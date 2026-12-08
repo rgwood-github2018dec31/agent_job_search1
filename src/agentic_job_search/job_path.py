@@ -21,7 +21,7 @@ from agentic_job_search.job_trace import reply_meta
 
 # Hard rules in the order apply_hard_rules evaluates them; tests/test_tools.py checks this against
 # a real Stage 2 trace. A rule a trace names that is missing here is drawn after them.
-HARD_RULES = ('blacklist', 'closed', 'stale', 'sponsorship', 'language', 'location', 'relocation', 'degree')
+HARD_RULES = ('blacklist', 'closed', 'stale', 'sponsorship', 'language', 'posting_language', 'location', 'relocation', 'degree')
 
 # The node an LLM call belongs to, by its call site (the caller of chat_openrouter and its kin).
 CALL_SITE_NODES = {
@@ -49,6 +49,7 @@ EVIDENCE_NODES = {'extract': 'extract', 'posting_age': 'extract', 'location_clas
 STEP_KIND_NODES = {
     'origin': 'queued', 'web_fetch': 'page', 'page_read': 'page', 'extract': 'extract',
     'page_copy_stale': 'extract', 'posting_age': 'extract', 'gate_fields': 'gate', 'classified': 'classify',
+    'role_languages_estimate': 'classify',
     'rating_inputs': 'rate', 'rating': 'rate', 'saved': 'save', 'notification': 'notify',
     'organization_search': 'applied_domain', 'web_search': 'applied_domain',
 }
@@ -170,6 +171,8 @@ def step_note(step: dict) -> str | None:
         answers = step.get('answers') or {}
         return '; '.join(f"{f}={a.get('value', a.get('raw_value')) if isinstance(a, dict) else a!r}"
                          for f, a in answers.items())
+    if kind == 'role_languages_estimate':
+        return f"team languages {step.get('status')}: {step.get('languages') or step.get('error') or 'none'}"
     if kind == 'classified':
         geography = step.get('geography') or {}
         salary = step.get('salary_facts') or {}

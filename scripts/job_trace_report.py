@@ -723,6 +723,11 @@ def step_by_step(steps: list[dict], found: str) -> list:
                                f"{compact(a.get('value'))}{' — REJECTED' if a.get('rejected') else ''}"
                                f"{' — FAILED, extractor value kept: ' + a['error'] if a.get('error') else ''}")
                            for f, a in answers.items()]))
+        elif kind == 'role_languages_estimate':
+            row = ('Estimate role languages', 'model + code (citations, shares)' if s.get('source') == 'llm' else 'cache',
+                   params([('facts', s.get('facts')), ('quotes', s.get('quotes'))]),
+                   params([('status', s.get('status')), ('languages', s.get('languages')), ('reason', compact(s.get('reason'))),
+                           ('quotes not found', s.get('quotes_not_found')), ('error', s.get('error'))]))
         elif kind == 'classified':
             geo = s.get('geography') or {}
             salary = s.get('salary_facts') or {}
