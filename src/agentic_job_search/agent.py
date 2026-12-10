@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import html
 import json
 import logging
 import os
@@ -90,6 +91,9 @@ from agentic_job_search.config import (
     HEALTH_ALERT_DETAIL_MAX_CHARS,
     HEALTH_ALERT_LINE_MAX_CHARS,
     JOB_AUDIT_ENABLED,
+    JOB_PAGE_PREFETCH_EXA_CONCURRENCY,
+    JOB_PAGE_PREFETCH_RETRY_DELAYS_SECONDS,
+    JOB_PAGE_PREFETCH_SIGNED_OUT_CONCURRENCY,
     JOB_STALE_AGE_DAYS,
     LINKEDIN_JOB_DESCRIPTION_HEADING,
     LINKEDIN_PAGE_READER_DEFAULT,
@@ -118,6 +122,7 @@ from agentic_job_search.config import (
     NOTIFICATION_POSTED_MAX_CHARS,
     NOTIFICATION_RECRUITER_MARKER,
     NOTIFICATION_SALARY_MAX_CHARS,
+    PAGE_FETCH_RETRY_DELAY_SECONDS,
     PLAYWRIGHT_LIVENESS_PROBE_TIMEOUT_SECONDS,
     PLAYWRIGHT_MAX_RESTARTS_PER_RUN,
     PLAYWRIGHT_MCP_PACKAGE,
@@ -183,6 +188,7 @@ from agentic_job_search.gate_fields import ask_gate_fields
 from agentic_job_search.job_page_prefetch import JobPagePrefetcher
 from agentic_job_search.linkedin_exa import (
     SOURCE_EXA,
+    ExaPageNotReadyError,
     fetch_job_page,
     job_company_slug,
     read_company_page_exa,
@@ -226,6 +232,7 @@ from agentic_job_search.salary import (
 from agentic_job_search.salary_estimate import estimate_salary
 from agentic_job_search.snapshot_prune import SNAPSHOT_PRUNE_LEVELS
 from agentic_job_search.text_budget import (
+    format_compact_count,
     pages_to_prompt,
     snippet,
 )
@@ -313,25 +320,64 @@ def split_telegram_message(text: str, max_chars: int = TELEGRAM_MESSAGE_MAX_CHAR
     return [f'({index}/{len(parts)}) {part}' for index, part in enumerate(parts, 1)]
 
 
+# Body lines of a pipeline message shown in bold: the section headings of a job-match message.
+_TELEGRAM_BOLD_LINE = re.compile(r'^(?:✅ Good:|⚠️ Warnings:|📍 Locations \(\d+\):)$')
+_JOB_MATCH_HEADER_PREFIX = '⭐ '
+_TITLE_SEPARATOR = ' — '
+
+
+def telegram_html_message(text: str) -> str:
+    '''The Telegram HTML for a pipeline message built as plain text, every piece of it escaped.
+
+    Every message follows the workspace pattern '<project>: <icon> <description>' then its body, so
+    each builder's first line is '<icon> <description>'; here the prefix is added and the line bolded.
+    In the body, the job-match section headings (_TELEGRAM_BOLD_LINE) are bolded too. A single job
+    match ('⭐ ' header, last line its bare URL) links the title in the header to that URL instead
+    of ending in the URL line (2026-12-10, the user's choice). The builders stay plain text, so the
+    Saved Job and a replay's notifications.md read the same words.
+    '''
+    def escape(part: str) -> str:
+        return html.escape(part, quote=False)
+
+    header, _, body = text.partition('\n')
+    lines = body.split('\n') if body else []
+    header_html = escape(f'{PROJECT_DIR.name}: {header}')
+    last = lines[-1].strip() if lines else ''
+    if (header.startswith(_JOB_MATCH_HEADER_PREFIX) and _TITLE_SEPARATOR in header
+            and last.startswith(('https://', 'http://')) and ' ' not in last):
+        lead, _, title = header.rpartition(_TITLE_SEPARATOR)
+        header_html = (f'{escape(f"{PROJECT_DIR.name}: {lead}{_TITLE_SEPARATOR}")}'
+                       f'<a href="{html.escape(last)}">{escape(title)}</a>')
+        lines = lines[:-1]
+        while lines and not lines[-1].strip():
+            lines.pop()
+    body_html = '\n'.join(f'<b>{escape(line)}</b>' if _TELEGRAM_BOLD_LINE.match(line) else escape(line)
+                          for line in lines)
+    return f'<b>{header_html}</b>\n{body_html}' if lines else f'<b>{header_html}</b>'
+
+
 async def _send_pipeline_notification(text: str) -> bool:
-    '''Send one Telegram message. False (after a WARNING) when the send failed; never raises.
+    '''Send one Telegram message (plain text in, sent as HTML via telegram_html_message). False (after a
+    WARNING) when the send failed; never raises.
 
     In a --job-ids replay nothing is sent: the message is appended to the replay's notifications.md,
-    which is the record of what a real run would have sent.
+    which is the record of what a real run would have sent (as plain text, with its project prefix).
     '''
     if (replay_dir := tools_module._replay_dir) is not None:
         replay_dir.mkdir(parents=True, exist_ok=True)
         with (replay_dir / REPLAY_NOTIFICATIONS_FILENAME).open('a', encoding='utf-8') as handle:
-            handle.write(f'{text}\n\n---\n\n')
+            handle.write(f'{PROJECT_DIR.name}: {text}\n\n---\n\n')
         logger.info(f'Replay: notification written to {replay_dir / REPLAY_NOTIFICATIONS_FILENAME}, not sent')
         return True
-    parts = split_telegram_message(text)
+    # Every HTML tag opens and closes on one line, and the split cuts at line breaks, so no part
+    # carries a cut tag (only a single line longer than a part is cut inside). A refused markup still arrives, as plain text (the shared client's fallback).
+    parts = split_telegram_message(telegram_html_message(text))
     if len(parts) > 1:
         logger.info(f'Telegram pipeline notification is {len(text)} chars, over TELEGRAM_MESSAGE_MAX_CHARS '
                     f'({TELEGRAM_MESSAGE_MAX_CHARS}): sending it in {len(parts)} parts')
     for index, part in enumerate(parts, 1):
         try:
-            await telegram_send_message(part)
+            await telegram_send_message(part, parse_mode='HTML')
         except Exception as ex:
             logger.warning(
                 f'Telegram pipeline notification failed (part {index} of {len(parts)}, {len(part)} chars, '
@@ -401,7 +447,9 @@ async def resend_notification_outbox() -> None:
             logger.error(f'Notification outbox: dropped the {entry.get("kind")} for job(s) {job_ids}, unsent for '
                          f'{age_days} days (NOTIFICATION_OUTBOX_MAX_AGE_DAYS); its text: {entry["text"]!r}')
             continue
-        text = f'⏳ Delayed from {queued_on.isoformat()} (Telegram send failed then)\n\n{entry["text"]}'
+        # The message's own header stays first (the '<project>: <icon> <description>' pattern).
+        header, _, body = entry['text'].partition('\n')
+        text = f'{header}\n⏳ Delayed from {queued_on.isoformat()} (Telegram send failed then)\n{body}'
         if await _send_pipeline_notification(text):
             logger.info(f'Notification outbox: sent the delayed {entry.get("kind")} for job(s) {job_ids}')
         else:
@@ -1338,7 +1386,7 @@ async def _stop_over_long_reference_summary(length: int, provider: str, reason: 
         f'would silently mis-rate everything after it — the sections at its end are the ones lost.'
     )
     await _send_pipeline_notification(
-        f'Job search run FAILED\n'
+        f'❌ Run FAILED\n'
         f'• {detail}\n'
         f'• Nothing was truncated. The run stopped rather than rate against a cut profile.'
     )
@@ -2344,10 +2392,11 @@ def _openrouter_run_pass(browser_call, tools: list[dict], stage_stats: dict, per
             per_million = (session.cost / session.usage['prompt'] * scrape_openrouter.PER_MILLION
                            if session.usage['prompt'] else 0.0)
             logger.info(
-                f'Stage 1b cost: "{query}" ${session.cost:.4f} over {session.iterations} iteration(s) '
-                f'(prompt={session.usage["prompt"]:,} cached={session.usage["cached"]:,} '
-                f'out={session.usage["completion"]:,}; ${per_million:.4f}/M prompt; '
-                f'served by {", ".join(sorted(session.served_by)) or "unknown"}){session.timing_summary()}')
+                f'Stage 1b: "{query}" {session.iterations} iteration(s) '
+                f'prompt={format_compact_count(session.usage["prompt"])} '
+                f'cached={format_compact_count(session.usage["cached"])} '
+                f'out={format_compact_count(session.usage["completion"])}; '
+                f'{session.cost_summary()}{session.timing_summary()}')
             estimate = provider_pin.estimate_per_million if provider_pin is not None else None
             if estimate and per_million > estimate * SCRAPER_COST_ALERT_FACTOR:
                 detail = (f'${per_million:.4f}/M prompt tokens against an estimate of ${estimate:.4f}/M for '
@@ -2752,6 +2801,27 @@ _job_and_company_pages_via = LINKEDIN_PAGE_READER_DEFAULT
 # The read-ahead of this run's job pages (Exa fetches or signed-out pages), started before Stage 1b
 # (run_non_interactive); None on the signed-in browser path and outside a scheduled run.
 _prefetcher: JobPagePrefetcher | None = None
+
+
+def make_job_page_prefetcher(reader_name: str, extraction_stats: dict) -> JobPagePrefetcher | None:
+    '''The read-ahead for `reader_name` (LINKEDIN_PAGE_READERS) with that reader's policy; None for
+    the signed-in browser, which is not read ahead.
+
+    Signed-out scrapes LinkedIn from this machine: one page at a time, behind its own pacer, never
+    parked. Exa fetches from its own servers: several at once, and a page it has no content for yet
+    is parked and asked again later (single-attempt fetches, so no 20 s sleep holds a read slot).
+    '''
+    if reader_name == LINKEDIN_PAGE_READER_SIGNED_OUT_HTTP_GET:
+        return JobPagePrefetcher(lambda: tools_module._candidates, read_job_page_signed_out, 'Signed-out',
+                                 concurrency=JOB_PAGE_PREFETCH_SIGNED_OUT_CONCURRENCY)
+    if reader_name == LINKEDIN_PAGE_READER_EXA_VIA_OPENROUTER:
+        return JobPagePrefetcher(lambda: tools_module._candidates,
+                                 lambda candidate: fetch_job_page(candidate, extraction_stats, attempts=1), 'Exa',
+                                 concurrency=JOB_PAGE_PREFETCH_EXA_CONCURRENCY,
+                                 not_ready=lambda ex: isinstance(ex, ExaPageNotReadyError),
+                                 retry_delays=JOB_PAGE_PREFETCH_RETRY_DELAYS_SECONDS,
+                                 waiting_retry_delay=PAGE_FETCH_RETRY_DELAY_SECONDS)
+    return None
 
 
 async def read_page(candidate: dict, playwright_mcp_url: str, stage_stats: dict) -> JobPage | None:
@@ -3576,6 +3646,29 @@ def relocation_already_met(relocation: str) -> bool:
         if all(word.casefold() in _RESIDENCE_FILLER_WORDS for word in rest):
             return True
     return False
+
+
+def relocation_warning(extract: dict) -> str:
+    """The `Relocation required:` warning: the places the user would live in, then the posting's own words.
+
+    A list of places read as a whole hid the one that mattered: CHAPTR's 'remote within Germany,
+    Croatia, France, ...' listed eight countries, seven on `would_not_live_here`, and the warning
+    repeated all eight rather than saying the job works only from Croatia (2026-12-10). The quote is
+    the passage Ask Gate Fields grounded the answer on (else the extractor's), so the user can judge
+    the reading without opening the posting.
+    """
+    relocation = str(extract['relocation'])
+    places = [p.strip() for p in _RESIDENCE_ALTERNATIVE_RE.split(relocation) if p.strip()]
+    livable = [p for p in places if any(location_token_matches(t, p) for t in preferences.would_live_here())]
+    if len(places) > 1 and livable and len(livable) < len(places):
+        listed = (f'the only one of {len(places)} listed places you would live in' if len(livable) == 1
+                  else f'{len(livable)} of {len(places)} listed places you would live in')
+        warning = f"Relocation required: {' or '.join(livable)} ({listed})"
+    else:
+        warning = f'Relocation required: {relocation}'
+    quote = ' '.join(str(extract.get('relocation_quote')
+                         or (extract.get('quotes') or {}).get('relocation') or '').split())
+    return f'{warning} — the posting: "{quote}"' if quote else warning
 
 
 def format_extract_text(candidate: dict, extract: dict) -> str:
@@ -4602,7 +4695,7 @@ def build_deterministic_warnings(candidate: dict, extract: dict) -> list[str]:
         )
 
     if extract.get('relocation') and not relocation_already_met(extract['relocation']):
-        warnings.append(f"Relocation required: {extract['relocation']}")
+        warnings.append(relocation_warning(extract))
 
     if (extract.get('employment_type') in CONTRACT_EMPLOYMENT_TYPES
             or _CONTRACT_RE.search(f"{extract.get('title', '')} {extract.get('description', '')}")):
@@ -4953,8 +5046,8 @@ def format_posted_line(candidate: dict, extract: dict) -> str:
 def format_job_notification(
     candidate: dict, extract: dict, rating: int, pros: list[str], warnings: list[str]
 ) -> str:
-    '''The Telegram job-match message. Plain text — _send_pipeline_notification sends no
-    parse_mode, so this uses bullets and emoji rather than Markdown.'''
+    '''The Telegram job-match message, as plain text with bullets and emoji (never Markdown):
+    _send_pipeline_notification escapes it, adds the project prefix and bolds the first line.'''
     lines = [_notification_header(candidate, extract, rating)]
     if location := _location_text(extract):
         lines.append(f'📍 {location}')
@@ -6459,7 +6552,7 @@ async def _linkedin_session_ok(browser: BrowserServer, stage_stats: dict, start_
     console.print(f'[red]Error: LinkedIn is signed out ({check.reason}). Sign in again: {LINKEDIN_SIGN_IN_COMMAND}[/red]')
     logger.error(f'LinkedIn SIGNED OUT at {check.url} ({check.reason}): run stopped before any search')
     await _send_pipeline_notification(
-        'Job search run FAILED\n'
+        '❌ Run FAILED\n'
         f'⚠️ LINKEDIN SIGNED OUT — sign in again: {LINKEDIN_SIGN_IN_COMMAND}\n'
         f'• Seen: {check.url} ({check.reason})\n'
         '• No search was run.')
@@ -6525,7 +6618,7 @@ async def run_non_interactive(browser_mode: str = 'headless', audit: bool = Fals
         queries = await generate_search_queries(stage_stats['query_generation'])
         if not queries:
             console.print('[red]Error: no search queries generated.[/red]')
-            await _send_pipeline_notification('Job search run FAILED\n• Error: no search queries generated')
+            await _send_pipeline_notification('❌ Run FAILED\n• Error: no search queries generated')
             log_run_cost({
                 'timestamp': datetime.now().isoformat(),
                 'mode': 'non-interactive',
@@ -6539,14 +6632,9 @@ async def run_non_interactive(browser_mode: str = 'headless', audit: bool = Fals
         console.print('[yellow]Stage 1b: Scraping LinkedIn for candidates ...[/yellow]\n')
         tools_module.set_card_rejection(card_rejection_reason)
         # Signed-out pages are paced at about one a minute, and Exa often has no content on its first
-        # try and is asked again PAGE_FETCH_RETRY_DELAY_SECONDS later: reading starts with the first job Stage 1b queues rather
-        # than after the search (Read Job Pages Ahead).
-        if _job_and_company_pages_via == LINKEDIN_PAGE_READER_SIGNED_OUT_HTTP_GET:
-            _prefetcher = JobPagePrefetcher(lambda: tools_module._candidates, read_job_page_signed_out, 'Signed-out')
-        elif _job_and_company_pages_via == LINKEDIN_PAGE_READER_EXA_VIA_OPENROUTER:
-            extraction_stats = stage_stats['extraction']
-            _prefetcher = JobPagePrefetcher(lambda: tools_module._candidates,
-                                            lambda candidate: fetch_job_page(candidate, extraction_stats), 'Exa')
+        # try and serves the page minutes later: reading starts with the first job Stage 1b queues
+        # rather than after the search (Read Job Pages Ahead; each reader's policy in make_job_page_prefetcher).
+        _prefetcher = make_job_page_prefetcher(_job_and_company_pages_via, stage_stats['extraction'])
         if _prefetcher is not None:
             _prefetcher.start()
         await run_stage_1b(browser.port, playwright_mcp, queries, stage_stats['scraping'], browser=browser)
@@ -6616,7 +6704,7 @@ async def run_non_interactive(browser_mode: str = 'headless', audit: bool = Fals
             }
             health_alerts = attach_run_health(zero_funnel)
             fail_lines = [
-                'Job search run FAILED',
+                '❌ Run FAILED',
                 '• Error: 0 candidates found',
                 f'• Queries ({len(queries)}):\n{query_lines}',
                 f'• Listings seen: {sum(check_status_counts.values())} {check_status_counts}',
@@ -6752,7 +6840,7 @@ async def run_non_interactive(browser_mode: str = 'headless', audit: bool = Fals
         f'  - {name}: ${stats["cost"]:.4f}' for name, stats in stage_stats.items()
     )
     stats_lines = [
-        f'{PROJECT_DIR.name}: Run complete - Jobs ≥ 4: {num_high_rated} '
+        f'✅ Run complete - Jobs ≥ 4: {num_high_rated} '
         f'in {elapsed_mins / MINUTES_PER_HOUR:.2f}h',
         f'• Queries ({len(queries)}):\n{query_lines}',
         f'• Candidates found: {len(candidates)}',

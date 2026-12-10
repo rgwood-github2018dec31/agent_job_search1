@@ -285,6 +285,18 @@ async def test_the_cost_line_gets_the_calls_waits_and_what_was_shortened(monkeyp
     assert session.timing_summary().endswith('; 3 outdated page result(s) shortened, 6.8k chars saved')
 
 
+async def test_the_cost_line_shows_throughput_for_a_local_model_and_dollars_for_a_remote_one():
+    session = so.ScrapeSession(lambda *a: None, 'Q', model=LOCAL_MODEL)
+    session.served_by = {so.LOCAL_PROVIDER}
+    assert session.cost_summary() == 'local ? tok/s'
+    session.usage['completion'], session.model_seconds = 4_770, 300.0
+    assert session.cost_summary() == 'local 15.9 tok/s'
+    session.served_by, session.cost = {'DeepInfra'}, 0.04123
+    assert session.cost_summary() == 'remote $0.0412'
+    session.served_by = {so.LOCAL_PROVIDER, 'DeepInfra'}   # mixed: it cost money, so it shows the cost
+    assert session.cost_summary() == 'remote $0.0412'
+
+
 async def test_a_failed_model_call_counts_in_the_waits(monkeypatch):
     async def fails(url, tool, args, timeout_seconds=None):
         raise RuntimeError('timed out after 300.0s')

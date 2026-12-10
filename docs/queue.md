@@ -29,3 +29,14 @@ The cause is not known. It may be longer thinking when GLM is made to call a fun
   (costs cents; needs a go-ahead). Compare time, completion tokens and timeouts.
 - If the function call is no slower, drop GLM from `MODEL_NAME_RATING_TEXT_REPLY`. Otherwise record the cause
   in requirements.md (Known open issues) and keep it in text.
+
+## 2. Next run: Stage 1b on qwen4 again (queued 2026-12-09)
+
+The user's choice (Q4a, 2026-12-09): a second sample of `qwen4:35b-a3b-nvfp4` as the Stage 1b model,
+after the first one on 2026-12-09 (run-2026-12-09_164230). Start the next run with:
+
+```
+python main.py -n --scraper-model qwen4:35b-a3b-nvfp4
+```
+
+Remove this section once that run has started.

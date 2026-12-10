@@ -104,6 +104,28 @@ def test_parse_harvest_stream_reads_threads_from_tool_results():
     assert result.gmail_tools_loaded and result.searched
 
 
+def test_parse_harvest_stream_counts_a_successful_call_when_init_lists_no_gmail_tools():
+    # Seen 2026-12-09: the CLI deferred the connector tools, so init's list had none, yet the calls worked.
+    result = coverage.parse_harvest_stream(stream(
+        INIT_WITHOUT_TOOLS,
+        tool_use('u1', coverage.GMAIL_TOOL_SEARCH_THREADS, {'query': 'q'}),
+        tool_result('u1', json.dumps({'threads': [{'id': 't1'}]})),
+        RESULT_OK,
+    ))
+    assert result.gmail_tools_loaded and result.searched
+
+
+def test_parse_harvest_stream_does_not_count_a_failed_gmail_call():
+    result = coverage.parse_harvest_stream(stream(
+        {**INIT_WITHOUT_TOOLS, 'mcp_servers': [{'name': 'claude.ai Gmail', 'status': 'failed'}]},
+        tool_use('u1', coverage.GMAIL_TOOL_SEARCH_THREADS, {'query': 'q'}),
+        tool_result('u1', 'connector unavailable', is_error=True),
+        RESULT_OK,
+    ))
+    assert not result.gmail_tools_loaded and not result.searched
+    assert result.gmail_server_status == 'claude.ai Gmail: failed'
+
+
 def test_parse_harvest_stream_reads_a_result_saved_to_a_file(tmp_path: Path):
     thread = {'id': 't7', 'messages': []}
     saved = tmp_path / 'tool-results' / 'big.txt'
@@ -166,7 +188,7 @@ def test_run_harvest_raises_when_no_session_can_search(tmp_path, monkeypatch):
     monkeypatch.setattr(coverage, 'SEARCH_COVERAGE_DIR', tmp_path)
     monkeypatch.setattr(coverage.subprocess, 'run', lambda *args, **kwargs: FakeCompleted(stream(INIT_WITHOUT_TOOLS, RESULT_OK)))
     monkeypatch.setattr(coverage.time, 'sleep', lambda seconds: None)
-    with pytest.raises(RuntimeError, match='Gmail connector tools were not in the session'):
+    with pytest.raises(RuntimeError, match='Gmail connector tools were neither listed at init'):
         coverage.run_harvest('claude', date(2026, 11, 17), set())
 
 

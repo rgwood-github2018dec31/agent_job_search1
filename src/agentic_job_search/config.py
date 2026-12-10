@@ -1095,6 +1095,20 @@ WAYBACK_REFUSAL_STATUSES = frozenset({HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.F
 COMPANY_PAGE_ARCHIVE_INTERVAL_SECONDS = (5.0, 8.0)
 # How often the read-ahead (job_page_prefetch) looks for a newly queued job when it has none to read.
 JOB_PAGE_PREFETCH_POLL_SECONDS = 2
+# Reads the read-ahead runs at once, per reader. The signed-out reader scrapes LinkedIn from this
+# machine and must stay one at a time behind linkedin_signed_out's pacer: a burst risks a ban on
+# the network the account also uses. Raise it only knowingly (a test pins it).
+JOB_PAGE_PREFETCH_SIGNED_OUT_CONCURRENCY = 1
+# Exa fetches from its own servers, so LinkedIn sees no burst from here. One Stage 1b batch (up to
+# 8 jobs per record_listings) goes out at once; the bound only keeps OpenRouter's rate limits away.
+JOB_PAGE_PREFETCH_EXA_CONCURRENCY = 8
+# A read-ahead Exa fetch with no content yet ("incomplete") is parked and asked again after these
+# waits, one per retry, while other pages are read; after the last one the failure goes to Stage 2.
+# Logs 2026-11-30..12-09: 62 of 345 first fetches had no content, and every one was served in the
+# same run. The misses stick to a page (after one, the retry 20 s later missed again ~40% of the
+# time, against 18% for a first try); all 7 pages that missed three tries within a minute were
+# served 10-35 min later. So time, not repetition, gets the page.
+JOB_PAGE_PREFETCH_RETRY_DELAYS_SECONDS = (60, 180, 600)
 # A redirect to one of these means the page wants a signed-in member.
 LINKEDIN_SIGNED_OUT_LOGIN_PATH_PREFIXES = ('/uas/login', '/login', '/authwall', '/checkpoint', '/signup')
 # Check LinkedIn Session (2026-11-23): opened once per run before any search. A signed-in member

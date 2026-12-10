@@ -97,7 +97,8 @@ async def test_a_cited_answer_reaches_the_extract_as_the_gates_read_it(monkeypat
     extract = {'relocation': '', 'residency_scope': '', 'language_requirement': 'english, french'}
     stats = {'cost': 0.0}
     answers = await gate_fields.ask_gate_fields({'job_id': '1', 'company': 'Acme'}, extract, _page(), stats)
-    assert extract == {'relocation': 'Vancouver, BC', 'residency_scope': 'country_only', 'language_requirement': 'english'}
+    assert extract == {'relocation': 'Vancouver, BC', 'relocation_quote': 'Vancouver, BC … Hybrid',
+                       'residency_scope': 'country_only', 'language_requirement': 'english'}
     assert answers['residency_scope'].raw_value == 'city_only', 'the office city is kept for the trace'
     assert stats['cost'] == pytest.approx(0.003)
 
@@ -137,7 +138,7 @@ async def test_not_known_is_absent(monkeypatch, countries):
                              for f in gate_fields.GATE_FIELDS})
     extract = {'relocation': 'Spain', 'residency_scope': 'area_wide', 'language_requirement': 'german'}
     await gate_fields.ask_gate_fields({}, extract, _page(), {})
-    assert extract == {'relocation': '', 'residency_scope': '', 'language_requirement': ''}
+    assert extract == {'relocation': '', 'relocation_quote': '', 'residency_scope': '', 'language_requirement': ''}
 
 
 async def test_a_quote_not_on_the_page_rejects_the_value_and_is_counted(monkeypatch, countries, caplog):
@@ -199,6 +200,7 @@ async def test_relocation_is_read_for_the_gates_in_code(monkeypatch, countries, 
     extract = {}
     await gate_fields.ask_gate_fields({}, extract, _page(), {})
     assert extract['relocation'] == expected
+    assert extract['relocation_quote'] == ('Vancouver, BC' if expected else ''), 'a quote only with a requirement'
 
 
 @pytest.mark.parametrize('reply', [

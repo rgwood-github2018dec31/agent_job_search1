@@ -274,6 +274,9 @@ async def ask_gate_fields(candidate: dict, extract: dict, page: JobPage, stage_s
                 '— treated as absent')
         answer.value = await map_value(answer)
         extract[field_name] = answer.value
+        if field_name == 'relocation':
+            # The grounded passage, shown with the warning (Build Deterministic Warnings).
+            extract['relocation_quote'] = ' … '.join(answer.quotes) if answer.value else ''
         answers[field_name] = answer
     job_trace.record('gate_fields', facts=facts, answers={f: asdict(a) for f, a in answers.items()})
     logger.debug(f'Ask Gate Fields ({subject}): '

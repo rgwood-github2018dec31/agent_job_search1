@@ -88,6 +88,11 @@ class ExaPageError(RuntimeError):
     '''The fetch failed, or what came back does not read as the page asked for.'''
 
 
+class ExaPageNotReadyError(ExaPageError):
+    '''Exa had no content for the page yet (status 'incomplete') on every attempt allowed: a later
+    fetch usually gets it, so the read-ahead parks the job rather than failing it.'''
+
+
 @dataclass(frozen=True)
 class ExaFetch:
     '''One successful web_fetch: the tool server's reply, the attempt it came on, and when.'''
@@ -98,17 +103,20 @@ class ExaFetch:
     fetched_at: str
 
 
-async def fetch_page(url: str, what: str, stage_stats: dict | None) -> ExaFetch:
+async def fetch_page(url: str, what: str, stage_stats: dict | None, attempts: int = PAGE_FETCH_ATTEMPTS) -> ExaFetch:
     '''The tool server's web_fetch reply for `url` (ok, content, title, http_status, cost_usd).
 
     Its cost is added to `stage_stats` here; the job trace step is recorded by `record_fetch`, which the
     reader calls in the job's own context (a read-ahead fetch has no trace yet).
-    Raises ExaPageError naming the request, with the whole reply, on any failure. A failure to reach
-    the tool server propagates as call_mcp_tool raised it, so tool_server.outage_url still sees it.
+    No content yet is asked again up to `attempts` times, PAGE_FETCH_RETRY_DELAY_SECONDS apart; the
+    read-ahead passes 1 and does its own, longer waits (JobPagePrefetcher).
+    Raises ExaPageNotReadyError when the last attempt still had no content, ExaPageError naming the
+    request, with the whole reply, on any other failure. A failure to reach the tool server propagates
+    as call_mcp_tool raised it, so tool_server.outage_url still sees it.
     '''
     args = {'url': url, 'model': MODEL_NAME_PAGE_FETCH, 'allowed_domains': list(PAGE_FETCH_ALLOWED_DOMAINS),
             'engine': PAGE_FETCH_ENGINE}
-    for attempt in range(1, PAGE_FETCH_ATTEMPTS + 1):
+    for attempt in range(1, attempts + 1):
         raw = await call_mcp_tool(LLM_OPENROUTER_MCP_URL, 'web_fetch', args, timeout_seconds=PAGE_FETCH_TIMEOUT_SECONDS)
         try:
             data = json.loads(raw)
@@ -118,14 +126,15 @@ async def fetch_page(url: str, what: str, stage_stats: dict | None) -> ExaFetch:
         if isinstance(data, dict) and data.get('ok') is True:
             break
         error = str(data.get('error') if isinstance(data, dict) else raw)
-        if PAGE_FETCH_RETRYABLE_MARKER in error and attempt < PAGE_FETCH_ATTEMPTS:
-            logger.info(f'{what}: Exa had no content for {url} (attempt {attempt} of {PAGE_FETCH_ATTEMPTS}), '
+        not_ready = PAGE_FETCH_RETRYABLE_MARKER in error
+        if not_ready and attempt < attempts:
+            logger.info(f'{what}: Exa had no content for {url} (attempt {attempt} of {attempts}), '
                         f'asking again in {PAGE_FETCH_RETRY_DELAY_SECONDS}s')
             await asyncio.sleep(PAGE_FETCH_RETRY_DELAY_SECONDS)
             continue
-        raise ExaPageError(f'{what}: web_fetch {url} via {MODEL_NAME_PAGE_FETCH}/{PAGE_FETCH_ENGINE} failed '
-                           f'(attempt {attempt} of {PAGE_FETCH_ATTEMPTS}): '
-                           f'{quote_for_error(raw, "web_fetch failure reply")!r}')
+        error_class = ExaPageNotReadyError if not_ready else ExaPageError
+        raise error_class(f'{what}: web_fetch {url} via {MODEL_NAME_PAGE_FETCH}/{PAGE_FETCH_ENGINE} failed '
+                          f'(attempt {attempt} of {attempts}): {quote_for_error(raw, "web_fetch failure reply")!r}')
     content = data.get('content')
     if not isinstance(content, str) or not content.strip():
         raise ExaPageError(f'{what}: web_fetch {url} returned no content: {quote_for_error(raw, "web_fetch reply")!r}')
@@ -147,9 +156,9 @@ def record_fetch(fetch: ExaFetch, prefetched: bool) -> None:
                      attempts=fetch.attempts, fetched_at=fetch.fetched_at, prefetched=prefetched)
 
 
-async def fetch_job_page(candidate: dict, stage_stats: dict | None) -> ExaFetch:
+async def fetch_job_page(candidate: dict, stage_stats: dict | None, attempts: int = PAGE_FETCH_ATTEMPTS) -> ExaFetch:
     '''The job page's fetch alone: what JobPagePrefetcher reads ahead, for read_job_page_exa to parse.'''
-    return await fetch_page(str(candidate['url']), f"job {candidate.get('job_id') or ''}", stage_stats)
+    return await fetch_page(str(candidate['url']), f"job {candidate.get('job_id') or ''}", stage_stats, attempts)
 
 
 def without_page_links(content: str) -> str:

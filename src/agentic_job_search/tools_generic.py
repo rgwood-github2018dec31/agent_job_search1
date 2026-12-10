@@ -2332,15 +2332,14 @@ async def do_record_listings(jobs: list[dict], query: str | None = None) -> str:
             # Every id, never a sample — at DEBUG: the run audit log lists each listing with its
             # status, and at INFO this was the longest line of the log (20+ ids, 2026-10-14).
             logger.debug(f'{status}: {len(ids)}/{len(capped)} linkedin={",".join(ids)}')
-    # The companies are the part worth reading at INFO: they say WHY a listing was skipped.
-    applied = ', '.join(f'{name} ×{n}' if n > 1 else name
-                        for name, n in Counter(c or '(no company)' for c in applied_companies).items())
-    logged_parts = ', '.join(
-        f'{count} {status}' + (f' ({applied})' if status == 'already_applied' and applied else '')
-        for status, count in sorted(tally.items())
-    )
+    # The companies say WHY a listing was skipped, but at INFO they made the summary the longest
+    # line of a search (2026-12-08); audit §4 lists each listing with its company.
+    if applied_companies:
+        applied = ', '.join(f'{name} ×{n}' if n > 1 else name
+                            for name, n in Counter(c or '(no company)' for c in applied_companies).items())
+        logger.debug(f'already_applied companies: {applied}')
     queued_note = f' linkedin={",".join(queued_ids)}' if queued_ids else ''
-    logger.info(f'record_listings: {len(capped)}{cap_note} recorded — {logged_parts}; '
+    logger.info(f'record_listings: {len(capped)}{cap_note} — {parts}; '
                 f'{queued} queued{queued_note}, {skipped} skipped by title or card, '
                 f'{duplicates} duplicate listing(s){duplicate_note}')
     return (f'recorded {len(capped)}{cap_note}: {parts}. {queued} queued, '

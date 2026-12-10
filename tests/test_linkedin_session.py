@@ -137,7 +137,7 @@ async def test_send_checks_the_length_and_sends_every_part(monkeypatch):
     monkeypatch.setattr(agent.tools_module, '_replay_dir', None)
     sent: list[str] = []
 
-    async def fake_send(text):
+    async def fake_send(text, parse_mode=''):
         sent.append(text)
     monkeypatch.setattr(agent, 'telegram_send_message', fake_send)
     text = '\n'.join('z' * 100 for _ in range(100))   # the 2026-11-23 alert was 5799 chars
@@ -146,10 +146,38 @@ async def test_send_checks_the_length_and_sends_every_part(monkeypatch):
     assert all(len(part) <= config.TELEGRAM_MESSAGE_MAX_CHARS for part in sent)
 
 
+async def test_a_message_is_sent_as_html_with_the_project_header(monkeypatch):
+    '''Every message reads '<project>: <icon> <description>' (bold) then its body, escaped.'''
+    monkeypatch.setattr(agent.tools_module, '_replay_dir', None)
+    sent: list[tuple[str, str]] = []
+
+    async def fake_send(text, parse_mode=''):
+        sent.append((text, parse_mode))
+    monkeypatch.setattr(agent, 'telegram_send_message', fake_send)
+    assert await agent._send_pipeline_notification('⭐ 5/5 — R&D <Labs> — Engineer\n📍 Berlin & remote') is True
+    assert sent == [(f'<b>{config.PROJECT_DIR.name}: ⭐ 5/5 — R&amp;D &lt;Labs&gt; — Engineer</b>\n'
+                     '📍 Berlin &amp; remote', 'HTML')]
+
+
+def test_a_job_match_links_its_title_and_bolds_its_section_headings():
+    text = ('⭐ 4/5 — Acme — ML <Engineer>\n📍 Berlin\n\n✅ Good:\n• a & b\n\n⚠️ Warnings:\n• c\n\n'
+            'https://www.linkedin.com/jobs/view/1/?a=1&b=2')
+    assert agent.telegram_html_message(text) == (
+        f'<b>{config.PROJECT_DIR.name}: ⭐ 4/5 — Acme — '
+        '<a href="https://www.linkedin.com/jobs/view/1/?a=1&amp;b=2">ML &lt;Engineer&gt;</a></b>\n'
+        '📍 Berlin\n\n<b>✅ Good:</b>\n• a &amp; b\n\n<b>⚠️ Warnings:</b>\n• c')
+
+
+def test_a_message_not_ending_in_a_url_keeps_every_line():
+    text = '⭐ 4/5 — Acme — ML\n\n📍 Locations (2):\n• Berlin — https://x.test/1\n• Paris — https://x.test/2'
+    assert agent.telegram_html_message(text).endswith(
+        '<b>📍 Locations (2):</b>\n• Berlin — https://x.test/1\n• Paris — https://x.test/2')
+
+
 async def test_a_failed_part_reports_failure(monkeypatch):
     monkeypatch.setattr(agent.tools_module, '_replay_dir', None)
 
-    async def failing_send(text):
+    async def failing_send(text, parse_mode=''):
         raise RuntimeError('tools_telegram refused it')
     monkeypatch.setattr(agent, 'telegram_send_message', failing_send)
     assert await agent._send_pipeline_notification('x' * 5000) is False

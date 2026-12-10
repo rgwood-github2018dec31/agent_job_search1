@@ -253,6 +253,8 @@ def parse_chat_reply(raw: str, query: str) -> dict:
 
 # The route a local scraper model takes (models.route_for); the loop below serves it and 'openrouter'.
 LOCAL_ROUTE = 'ollama'
+# The provider a local reply names, as an OpenRouter reply names its endpoint's provider.
+LOCAL_PROVIDER = 'local'
 # Names that route 'ollama' but reach the mlx sidecar, which has no tool calling (tools_llm_local refuses).
 _SIDECAR_PREFIXES = ('mlx-lm-server:', 'mtplx:')
 
@@ -357,7 +359,7 @@ def local_reply_as_chat_reply(raw: str, model: str, query: str, call_id_prefix: 
                   'completion_tokens': data.get('eval_count') or 0,
                   'prompt_tokens_details': {'cached_tokens': data.get('prompt_eval_cached_count') or 0}},
         'cost_usd': 0.0,
-        'provider': 'local',
+        'provider': LOCAL_PROVIDER,
         'notices': data.get('notices') or [],
     }
 
@@ -935,8 +937,21 @@ class ScrapeSession:
         minutes, seconds = divmod(int(time.monotonic() - self._started_at), SECONDS_PER_MINUTE)
         return f' (iteration {self.iterations}, {minutes}m{seconds:02d}s into the query)'
 
+    def cost_summary(self) -> str:
+        '''What the query's model calls cost, for the per-query Stage 1b line.
+
+        A local model costs nothing, so its throughput is shown instead: output tokens over the
+        whole wait on the model (prefill included), not the decode speed alone. Anything else is
+        remote and shows its dollar cost.
+        '''
+        if self.served_by != {LOCAL_PROVIDER}:
+            return f'remote ${self.cost:.4f}'
+        if not self.model_seconds:
+            return 'local ? tok/s'
+        return f'local {self.usage["completion"] / self.model_seconds:.1f} tok/s'
+
     def timing_summary(self) -> str:
-        '''The model calls' waits and the page results shortened, for the `Stage 1b cost` line.'''
+        '''The model calls' waits and the page results shortened, for the per-query Stage 1b line.'''
         summary = ''
         if self.call_seconds:
             mean = sum(self.call_seconds) / len(self.call_seconds)
@@ -1256,7 +1271,7 @@ class ScrapeSession:
                     reduction_percent = round(100 * (1 - chars_after / chars_before))
                     # DEBUG: the window is by design (SCRAPER_*_PAGE_RESULTS_KEPT) and the model is told
                     # in the stub. At INFO it was 176 of a run's 364 lines (2026-11-27); the query's
-                    # total is on its `Stage 1b cost` line.
+                    # total is on its per-query Stage 1b line.
                     logger.debug(f'Stage 1b: "{self.query}" turn {self.iterations}: shortened an outdated {name} result '
                                 f'in the conversation sent to {self.model}, to save context: '
                                 f'{format_compact_count(chars_before)} -> {format_compact_count(chars_after)} chars '
@@ -1328,7 +1343,7 @@ class ScrapeSession:
                 messages.append({'role': 'user', 'content': NO_TOOL_NUDGE})
                 continue
             if not tool_calls:
-                # A normal stop is DEBUG: the iteration count is on the `Stage 1b cost` line.
+                # A normal stop is DEBUG: the iteration count is on the per-query Stage 1b line.
                 finish_reason = data.get('finish_reason')
                 logger.log(
                     logging.DEBUG if finish_reason == _FINISH_REASON_STOP else logging.INFO,

@@ -1587,6 +1587,23 @@ def test_build_deterministic_warnings_omits_relocation_to_the_residence_country(
     assert relocation_warnings('Portugal') == ['Relocation required: Portugal']
 
 
+def test_relocation_warning_names_the_listed_places_the_user_would_live_in_and_quotes_the_posting():
+    '''CHAPTR, 2026-12-10: eight countries listed, one the user would live in; the warning said all eight.'''
+    quote = '100% REMOTE within Germany, Portugal, France, UK'
+    extract = _make_extract(relocation='Germany; Portugal; France; United Kingdom', relocation_quote=quote,
+                            salary='EUR 100,000')
+    warnings = agent.build_deterministic_warnings(_make_candidate(), extract)
+    assert ('Relocation required: Portugal (the only one of 4 listed places you would live in) — the posting: '
+            f'"{quote}"') in warnings
+
+
+def test_relocation_warning_keeps_the_whole_list_when_no_listed_place_is_one_the_user_would_live_in():
+    extract = _make_extract(relocation='Germany; France', salary='EUR 100,000')
+    extract['quotes'] = {'relocation': 'Remote in Germany or France'}
+    assert agent.relocation_warning(extract) == (
+        'Relocation required: Germany; France — the posting: "Remote in Germany or France"')
+
+
 def test_format_extract_text_tells_the_rater_a_residence_requirement_is_met(tax_residence_canada):
     text = agent.format_extract_text(_make_candidate(), _make_extract(relocation='Canada'))
     assert 'Residence requirement: Canada — already met (current tax residence)' in text
@@ -10069,7 +10086,7 @@ async def test_record_listings_logs_already_applied_on_one_line(monkeypatch, tmp
     monkeypatch.setattr(tools, 'company_matches_applied', applied)
     jobs = [*json.loads(_two_jobs())['jobs'],
             {'id': '333', 'title': 'Staff AI Engineer', 'company': 'Initech', 'posted': '4 days ago'}]
-    with caplog.at_level(logging.INFO, logger=tools.logger.name):
+    with caplog.at_level(logging.DEBUG, logger=tools.logger.name):
         await tools.do_record_listings(jobs, query='Staff AI Engineer')
     info = _info_messages(caplog)
     assert not [m for m in info if m.startswith(('already_applied:', 'already_processed:'))]
@@ -10077,7 +10094,9 @@ async def test_record_listings_logs_already_applied_on_one_line(monkeypatch, tmp
     assert not [m for m in info if m.startswith('queue_candidate:')]
     summary = [m for m in info if m.startswith('record_listings:')]
     assert len(summary) == 1 and '1 queued linkedin=222' in summary[0], summary
-    assert '1 already_applied (Acme), 1 already_processed' in summary[0], 'the company says why it was skipped'
+    assert summary[0].startswith('record_listings: 3 — 1 already_applied, 1 already_processed'), summary
+    debug = [r.getMessage() for r in caplog.records if r.levelname == 'DEBUG']
+    assert 'already_applied companies: Acme' in debug, 'the company still says why it was skipped, at DEBUG'
 
 
 @pytest.mark.asyncio
@@ -13075,7 +13094,7 @@ async def test_replay_writes_notifications_instead_of_sending(tmp_path, monkeypa
     replay_dir = _replay_on(tmp_path, monkeypatch)
     sent: list[str] = []
 
-    async def fake_send(text):
+    async def fake_send(text, parse_mode=''):
         sent.append(text)
     monkeypatch.setattr(agent, 'telegram_send_message', fake_send)
 
@@ -13524,7 +13543,7 @@ async def test_failed_notification_is_kept_and_sent_by_the_next_flush(monkeypatc
     sent: list[str] = []
     telegram_up = False
 
-    async def fake_send(text):
+    async def fake_send(text, parse_mode=''):
         if not telegram_up:
             raise ConnectionError('tools_telegram :8004 refused the connection')
         sent.append(text)
@@ -13538,14 +13557,15 @@ async def test_failed_notification_is_kept_and_sent_by_the_next_flush(monkeypatc
 
     telegram_up = True
     await agent.NotificationQueue().flush()   # a later run with no matches of its own
-    assert len(sent) == 1 and sent[0].startswith('⏳ Delayed from ') and 'Mimica' in sent[0]
+    assert len(sent) == 1 and sent[0].startswith(f'<b>{config.PROJECT_DIR.name}: ') and 'Mimica' in sent[0]
+    assert sent[0].split('\n')[1].startswith('⏳ Delayed from '), 'the header stays first, the delay note follows'
     assert not agent.NOTIFICATION_OUTBOX_PATH.exists(), 'a sent message leaves the outbox'
 
 
 async def test_notification_outbox_drops_messages_older_than_the_max_age(monkeypatch, caplog):
     sent: list[str] = []
 
-    async def fake_send(text):
+    async def fake_send(text, parse_mode=''):
         sent.append(text)
     monkeypatch.setattr(agent, 'telegram_send_message', fake_send)
     stale = (date.today() - timedelta(days=config.NOTIFICATION_OUTBOX_MAX_AGE_DAYS + 1)).isoformat()

@@ -2,6 +2,7 @@
 
 The fixtures mirror what Exa returned on 2026-11-07 for a public job page and a company page.
 '''
+import asyncio
 import json
 
 import pytest
@@ -268,6 +269,21 @@ async def test_no_content_on_every_attempt_fails_the_read(monkeypatch, no_retry_
     with pytest.raises(lx.ExaPageError, match=f'attempt {lx.PAGE_FETCH_ATTEMPTS} of {lx.PAGE_FETCH_ATTEMPTS}'):
         await lx.read_job_page_exa(CANDIDATE)
     assert len(calls) == lx.PAGE_FETCH_ATTEMPTS
+
+
+async def test_a_single_attempt_fetch_raises_not_ready_without_waiting(monkeypatch):
+    '''The read-ahead fetches once and parks the job itself (JobPagePrefetcher), so no sleep here.'''
+    monkeypatch.setattr(lx, 'PAGE_FETCH_RETRY_DELAY_SECONDS', 3600)
+    calls = []
+
+    async def call(url, tool, args, timeout_seconds=None):
+        calls.append(args['url'])
+        return json.dumps({'ok': False, 'error': "status='incomplete', error='Exa returned no content'"})
+
+    monkeypatch.setattr(lx, 'call_mcp_tool', call)
+    with pytest.raises(lx.ExaPageNotReadyError, match='attempt 1 of 1'):
+        await asyncio.wait_for(lx.fetch_job_page(CANDIDATE, None, attempts=1), timeout=5)
+    assert len(calls) == 1
 
 
 async def test_any_other_failure_is_not_asked_again(monkeypatch, no_retry_delay):

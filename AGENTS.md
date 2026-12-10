@@ -34,6 +34,11 @@ about how long it takes and what it costs, and wait for the user to say go. An a
 lists the run is not that go-ahead: on 2026-11-10 a verification run started from a plan step,
 mentioned only after launch, and the user, unaware, started their own run into its lock.
 
+**A setting the user chooses for "the next run" is written down at once, as the exact command, in
+[docs/queue.md](docs/queue.md).** Whoever starts the next run reads that file first, and removes
+the entry once the run is going. On 2026-12-08 the user asked for `--scraper-model` qwen4 on the
+next run; it lived only in that session's chat, and the 2026-12-09 run started on the default.
+
 ## Always-on invariants
 
 The full text and the history behind each rule are in the linked doc. Read it before changing

@@ -105,7 +105,10 @@ class HarvestResult:
     listed_thread_ids: set[str] = field(default_factory=set)  # every thread a search returned
     cost_usd: float = 0.0
     problems: list[str] = field(default_factory=list)
-    gmail_tools_loaded: bool = False   # the session's init event listed the Gmail tools
+    # The init event listed the Gmail tools, or a Gmail call succeeded: the CLI may defer connector
+    # tools and leave them out of init's list (seen 2026-12-09), so a successful call is proof too.
+    gmail_tools_loaded: bool = False
+    gmail_server_status: str = 'not listed in init mcp_servers'   # init's mcp_servers entry for Gmail
     searched: bool = False             # at least one search_threads call returned
 
 
@@ -285,6 +288,9 @@ def parse_harvest_stream(lines: Iterable[str]) -> HarvestResult:
         if event_type == 'system' and event.get('subtype') == 'init':
             tools = event.get('tools') or []
             result.gmail_tools_loaded = GMAIL_TOOL_SEARCH_THREADS in tools and GMAIL_TOOL_GET_THREAD in tools
+            for server in event.get('mcp_servers') or []:
+                if isinstance(server, dict) and 'gmail' in str(server.get('name', '')).casefold():
+                    result.gmail_server_status = f'{server.get("name")}: {server.get("status")}'
         elif event_type == 'assistant':
             for part in event.get('message', {}).get('content', []):
                 if part.get('type') == 'tool_use':
@@ -306,6 +312,7 @@ def parse_harvest_stream(lines: Iterable[str]) -> HarvestResult:
                 except ValueError as ex:
                     result.problems.append(str(ex))
                     continue
+                result.gmail_tools_loaded = True
                 if tool_name == GMAIL_TOOL_SEARCH_THREADS:
                     result.searched = True
                     threads = payload.get('threads', [])
@@ -365,7 +372,8 @@ def run_harvest(claude_executable: str, after: date, skip_thread_ids: set[str]) 
         total_cost += result.cost_usd
         if result.gmail_tools_loaded and result.searched:
             break
-        reason = ('the Gmail connector tools were not in the session' if not result.gmail_tools_loaded
+        reason = ('the Gmail connector tools were neither listed at init (they may be deferred) nor called '
+                  f'successfully; Gmail server {result.gmail_server_status}' if not result.gmail_tools_loaded
                   else 'the session never ran a search')
         if attempt == COVERAGE_HARVEST_ATTEMPTS:
             raise RuntimeError(f'Harvest Alert Emails failed: {reason} in all COVERAGE_HARVEST_ATTEMPTS '
