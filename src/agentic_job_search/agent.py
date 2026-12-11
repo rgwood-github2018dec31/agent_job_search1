@@ -51,6 +51,7 @@ from utils_tools_n_agents_common.models import (
     OLLAMA_MODEL_NAME_TRIAGE,
     route_for,
 )
+from utils_tools_n_agents_common.telegram_client import html_from_plain_text
 from utils_tools_n_agents_common.telegram_client import send_message as telegram_send_message
 
 import agentic_job_search.preferences as preferences
@@ -327,7 +328,8 @@ _TITLE_SEPARATOR = ' — '
 
 
 def telegram_html_message(text: str) -> str:
-    '''The Telegram HTML for a pipeline message built as plain text, every piece of it escaped.
+    '''The Telegram HTML for a pipeline message built as plain text, every piece of it escaped
+    (the shared html_from_plain_text, plus the job-match link below).
 
     Every message follows the workspace pattern '<project>: <icon> <description>' then its body, so
     each builder's first line is '<icon> <description>'; here the prefix is added and the line bolded.
@@ -336,24 +338,21 @@ def telegram_html_message(text: str) -> str:
     of ending in the URL line (2026-12-10, the user's choice). The builders stay plain text, so the
     Saved Job and a replay's notifications.md read the same words.
     '''
-    def escape(part: str) -> str:
-        return html.escape(part, quote=False)
-
+    header_prefix = f'{PROJECT_DIR.name}: '
     header, _, body = text.partition('\n')
     lines = body.split('\n') if body else []
-    header_html = escape(f'{PROJECT_DIR.name}: {header}')
     last = lines[-1].strip() if lines else ''
-    if (header.startswith(_JOB_MATCH_HEADER_PREFIX) and _TITLE_SEPARATOR in header
+    if not (header.startswith(_JOB_MATCH_HEADER_PREFIX) and _TITLE_SEPARATOR in header
             and last.startswith(('https://', 'http://')) and ' ' not in last):
-        lead, _, title = header.rpartition(_TITLE_SEPARATOR)
-        header_html = (f'{escape(f"{PROJECT_DIR.name}: {lead}{_TITLE_SEPARATOR}")}'
-                       f'<a href="{html.escape(last)}">{escape(title)}</a>')
-        lines = lines[:-1]
-        while lines and not lines[-1].strip():
-            lines.pop()
-    body_html = '\n'.join(f'<b>{escape(line)}</b>' if _TELEGRAM_BOLD_LINE.match(line) else escape(line)
-                          for line in lines)
-    return f'<b>{header_html}</b>\n{body_html}' if lines else f'<b>{header_html}</b>'
+        return html_from_plain_text(text, header_prefix, _TELEGRAM_BOLD_LINE)
+    lead, _, title = header.rpartition(_TITLE_SEPARATOR)
+    lines = lines[:-1]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    message = html_from_plain_text('\n'.join([f'{lead}{_TITLE_SEPARATOR}', *lines]), header_prefix, _TELEGRAM_BOLD_LINE)
+    header_html, newline, body_html = message.partition('\n')
+    link = f'<a href="{html.escape(last)}">{html.escape(title, quote=False)}</a>'
+    return f'{header_html.removesuffix("</b>")}{link}</b>{newline}{body_html}'
 
 
 async def _send_pipeline_notification(text: str) -> bool:
