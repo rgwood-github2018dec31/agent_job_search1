@@ -4,7 +4,6 @@ from pathlib import Path
 from utils_tools_n_agents_common.models import (
     ANTHROPIC_MODEL_NAME_LOW,
     OPENROUTER_MODEL_NAME_DEFAULT_INTELLIGENCE,
-    OPENROUTER_MODEL_NAME_SCRAPER,
 )
 
 # Job search parameters
@@ -538,15 +537,19 @@ MODEL_NAME_PAGE_SECTIONS = MODEL_NAME_SINGLE_TURN
 # search pages once snapshots were pruned to 'cards' (scripts/compare_scraper_models_offline.py;
 # unpruned it timed out on the page turn). Not yet measured on a live query. What the local model
 # cannot do falls to SCRAPER_REMOTE_MODEL below, not to the Anthropic scraper.
-MODEL_NAME_SCRAPER = 'qwen3.6:35b-mlx'
+MODEL_NAME_SCRAPER_LOCAL_QWEN3_6 = 'qwen3.6:35b-mlx'
+MODEL_NAME_SCRAPER_LOCAL_QWEN4 = 'qwen4:35b-a3b-nvfp4'
+MODEL_NAME_SCRAPER_REMOTE_DEEPSEEK4_1_FLASH = 'deepseek/deepseek-v4.1-flash-1017'
+MODEL_NAME_SCRAPER = MODEL_NAME_SCRAPER_LOCAL_QWEN4
 # The OpenRouter scraper a local MODEL_NAME_SCRAPER hands over to: for the whole run when the local
 # model is not available at run start (Preflight Local Model), and for each query the local loop
 # failed. Its reasons are the DeepSeek paragraph above (~$0.06 per query, against Haiku's fallback).
-SCRAPER_REMOTE_MODEL = OPENROUTER_MODEL_NAME_SCRAPER
+SCRAPER_REMOTE_MODEL = MODEL_NAME_SCRAPER_REMOTE_DEEPSEEK4_1_FLASH
 # The local model a salary string goes to when MODEL_NAME_SALARY's call fails (the user's choice,
-# 2026-12-04: remote first, local fallback). The Stage 1b model: Stage 2 runs after Stage 1b, so it
-# is usually still loaded, and it already answers structured calls reliably on this machine. A local
-# --scraper-model (SCRAPER_MODEL_OVERRIDE) replaces it for that run (salary.salary_local_fallback_model).
+# 2026-12-04: remote first, local fallback). The run uses one local model (the user's rule,
+# 2026-12-11): the Stage 1b model, which Stage 2 finds still loaded. A fallback is always a different
+# model from its primary (the user's rule, 2026-12-11). A local --scraper-model
+# (SCRAPER_MODEL_OVERRIDE) replaces it for that run (salary.salary_local_fallback_model).
 MODEL_NAME_SALARY_LOCAL_FALLBACK = MODEL_NAME_SCRAPER
 # Run-scoped override for MODEL_NAME_SCRAPER (CLI --scraper-model, scripts/compare_scraper_models.py).
 # None keeps MODEL_NAME_SCRAPER. A local Ollama tag runs the same function-calling loop through
