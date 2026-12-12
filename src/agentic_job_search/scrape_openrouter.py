@@ -78,6 +78,7 @@ from agentic_job_search.endpoint_pin import http_status_of, is_rate_limited, pri
 from agentic_job_search.preferences import RUN_DIR
 from agentic_job_search.snapshot_prune import (
     drop_job_detail_pane,
+    drop_snapshot_changes,
     line_of_ref,
     note_pending_selection,
     pending_panel,
@@ -1381,7 +1382,8 @@ class ScrapeSession:
                         dropped = args.pop(_FILENAME_ARG)
                         logger.warning(f'Stage 1b: dropped filename={dropped!r} from {name} for query '
                                        f'{self.query!r} so the result is returned, not written to disk')
-                    out = await self._call_browser_tool(name, args)
+                    # Here, not per tool: any action's reply, failed ones too, can carry the section.
+                    out = drop_snapshot_changes(await self._call_browser_tool(name, args))
                 self._log_step(name, args)
                 messages.append({'role': 'tool', 'tool_call_id': call.get('id', ''),
                                  'content': truncate_reported(out, _result_cap(name),

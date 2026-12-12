@@ -1,5 +1,6 @@
 import logging
 
+import pytest
 from agentic_job_search import snapshot_prune
 
 WHAT = 'browser_snapshot result for query instance1'
@@ -87,3 +88,28 @@ def test_pane_next_to_the_results_count_is_kept():
   - paragraph [ref=e2]: 99+ results
   - heading "About the job" [level=2] [ref=e3]'''
     assert snapshot_prune.drop_job_detail_pane(snapshot, WHAT) == snapshot
+
+
+CHANGES_BLOCK = '''\
+### Snapshot changes since r3
+```diff
+  - generic [ref=e11]:
++   - button "Acme Toronto Dismiss Staff ML Engineer job" [ref=e12] [cursor=pointer]:
++     - button "Dismiss Staff ML Engineer job" [ref=e13]
+-   - text: "```"
+```
+'''
+REPLY_HEAD = '### Page\n- Page URL: search\n### Snapshot r4\n- [Snapshot](page-1.yml)\n'
+REPLY_TAIL = '### Events\n- New console entries: console-1.log'
+
+
+@pytest.mark.parametrize('section', [CHANGES_BLOCK, '### Snapshot changes since r3\n- None\n'])
+def test_the_snapshot_changes_section_is_dropped_and_nothing_around_it(section):
+    '''@playwright/mcp 0.0.87 returns the changed lines of a page, card refs included, after an action.'''
+    assert snapshot_prune.drop_snapshot_changes(REPLY_HEAD + section + REPLY_TAIL) == REPLY_HEAD + REPLY_TAIL
+    assert snapshot_prune.drop_snapshot_changes((REPLY_HEAD + section).rstrip('\n')) == REPLY_HEAD
+
+
+def test_a_reply_without_snapshot_changes_is_unchanged():
+    reply = f'{REPLY_HEAD}```yaml\n{SEARCH_UI}\n```\n{REPLY_TAIL}'
+    assert snapshot_prune.drop_snapshot_changes(reply) == reply

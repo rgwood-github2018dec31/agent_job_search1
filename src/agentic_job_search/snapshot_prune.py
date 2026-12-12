@@ -88,6 +88,23 @@ def drop_job_detail_pane(text: str, what: str) -> str:
     return pruned
 
 
+# --- Drop Snapshot Changes (2026-12-11) ----------------------------------------------------------
+# Since @playwright/mcp 0.0.87 a click, navigation, key press or wait also returns the lines of the
+# page that changed, refs included, under this heading: a ```diff block, or `- None`. Every line
+# inside the block starts with `+ `, `- ` or two spaces, so a fence at the line start closes it.
+_SNAPSHOT_CHANGES_RE = re.compile(
+    r'^### Snapshot changes since [^\n]*(?:\n```diff\n.*?^```$|\n- None$)?\n?', re.MULTILINE | re.DOTALL)
+
+
+def drop_snapshot_changes(text: str) -> str:
+    '''A browser tool's reply without its `### Snapshot changes since rN` section.
+
+    The section is not pruned, so a job card that just loaded would reach the scraper model with a
+    ref it could click (Account safety). The model reads the page from browser_snapshot instead.
+    '''
+    return _SNAPSHOT_CHANGES_RE.sub('', text)
+
+
 # --- Prune Search Snapshot (POC, 2026-11-25): what the scraper model reads of a search page -------
 # Levels (SNAPSHOT_PRUNE_LEVEL_*), each including the one before:
 #   chrome    drop what no search step uses: the global navigation (its iframe and banners, keeping

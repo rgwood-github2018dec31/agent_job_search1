@@ -98,7 +98,7 @@ RESULTS_FILENAME = 'results.json'
 
 
 def snapshot_result(snapshot_dir: Path, name: str, query: str, prune_level: str | None = None) -> str:
-    '''A browser_snapshot result as @playwright/mcp 0.0.86 words it, processed as the loop does.'''
+    '''A browser_snapshot result as @playwright/mcp 0.0.87 words it, processed as the loop does.'''
     path = snapshot_dir / name
     try:
         page = path.read_text(encoding='utf-8')
@@ -106,7 +106,7 @@ def snapshot_result(snapshot_dir: Path, name: str, query: str, prune_level: str 
         raise RuntimeError(f'cannot read saved snapshot {path} ({type(ex).__name__}: {ex}); a real run '
                            f'writes such pages to agent.PLAYWRIGHT_OUTPUT_DIR, a temp folder; copy them into '
                            f'SNAPSHOT_DIR') from ex
-    text = f'### Page\n- Page URL: {SEARCH_URL}\n### Snapshot\n```yaml\n{page}\n```'
+    text = f'### Page\n- Page URL: {SEARCH_URL}\n### Snapshot r1\n```yaml\n{page}\n```'
     text = so.drop_job_detail_pane(text, f'saved snapshot {name}')
     if prune_level:
         text = prune_search_snapshot(text, prune_level, f'saved snapshot {name}')
@@ -115,9 +115,9 @@ def snapshot_result(snapshot_dir: Path, name: str, query: str, prune_level: str 
 
 
 def action_result(code: str, snapshot_name: str) -> str:
-    '''An action's result: @playwright/mcp links the page snapshot instead of inlining it.'''
+    '''An action's result as the model reads it: the page snapshot linked, its changes section dropped.'''
     return (f'### Ran Playwright code\n```js\n{code}\n```\n### Page\n- Page URL: {SEARCH_URL}\n'
-            f'### Snapshot\n- [Snapshot]({snapshot_name})')
+            f'### Snapshot r2\n- [Snapshot]({snapshot_name})')
 
 
 def clicked_ref(path: Path, label: str) -> str:

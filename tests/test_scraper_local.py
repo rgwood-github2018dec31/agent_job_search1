@@ -248,6 +248,32 @@ def _local_reply(tool_name: str | None, prompt_eval_count: int = 900) -> str:
                                                     'tool_calls': calls}})
 
 
+@pytest.mark.parametrize('click_fails', [False, True])
+async def test_the_model_never_reads_the_snapshot_changes_of_an_action(monkeypatch, click_fails):
+    '''@playwright/mcp 0.0.87 lists a page's changed lines after an action, unpruned: a job card with its ref.'''
+    replies = iter([_local_reply('browser_click'), _local_reply(None)])
+    sent = []
+    reply = ('### Page\n- Page URL: search\n### Snapshot changes since r1\n```diff\n'
+             '+ - button "Acme Dismiss ML Lead job" [ref=e77] [cursor=pointer]\n```\n### Events\n- one')
+
+    async def fake_call(url, tool, args, timeout_seconds=None):
+        sent.append(json.loads(json.dumps(args['messages'])))
+        return next(replies)
+
+    async def browser(name, args):
+        if click_fails:
+            raise RuntimeError(f'### Error\nnot clickable\n{reply}')
+        return reply
+
+    monkeypatch.setattr(so, 'call_mcp_tool', fake_call)
+    session = so.ScrapeSession(browser, 'Q', model=LOCAL_MODEL)
+    session.nudges = so.SCRAPER_NO_TOOL_NUDGES
+    await session.run('sys', 'user', TOOLS)
+    shown = next(m['content'] for m in sent[1] if m['role'] == 'tool')
+    assert 'e77' not in shown and 'Snapshot changes' not in shown
+    assert '- Page URL: search' in shown and '### Events' in shown
+
+
 async def test_a_local_query_sends_each_old_snapshot_as_a_stub(monkeypatch, caplog):
     caplog.set_level('DEBUG')
     replies = iter([_local_reply('browser_snapshot'), _local_reply('browser_snapshot'), _local_reply(None)])
