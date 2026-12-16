@@ -22,7 +22,8 @@ The applied date is carried three ways, most durable first: the filename prefix,
 mtime alone is untrustworthy — any copy, backup restore, or rsync rewrites it.
 
 `load_applied_jobs()` reads the corpus into three globals, keyed on `index.yaml` (which caches
-extracted text and metadata per filename by mtime, so the Haiku metadata call only runs for new
+extracted text and metadata per filename by mtime, so the metadata call (`MODEL_NAME_APPLIED_JOB_METADATA`,
+Haiku only as its fallback) only runs for new
 or changed PDFs):
 
 - `_applied_jobs` — feeds `applied_jobs_summary()` into the Stage 1a query prompt

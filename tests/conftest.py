@@ -235,6 +235,20 @@ def _no_duplicate_listings_carried_over(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_pdf_model_calls(monkeypatch, request):
+    '''The two PDF tasks ask OpenRouter first (2026-12-16). Unit tests see that call fail, so the Anthropic
+    path a test mocks is the one that answers; a test of the OpenRouter path patches the helper itself.'''
+    if request.node.get_closest_marker('live_agent_claude') or request.node.get_closest_marker('live'):
+        return
+
+    async def refuse(prompt):
+        raise RuntimeError('unit test: no real OpenRouter call for a PDF task')
+
+    monkeypatch.setattr(tools, '_applied_metadata_openrouter', refuse)
+    monkeypatch.setattr(tools, '_categorize_openrouter', refuse)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_web_fetch(monkeypatch, request):
     '''No test may make a real (billed) web_fetch through the OpenRouter tool server unless marked network.'''
     if request.node.get_closest_marker('network'):

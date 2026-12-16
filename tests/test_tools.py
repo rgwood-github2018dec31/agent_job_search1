@@ -1176,6 +1176,65 @@ async def test_applied_metadata_drops_a_field_the_file_does_not_state():
     assert (out['company_name'], out['job_title'], out['is_recruiting_agency']) == ('Shopify', '', False)
 
 
+async def test_categorize_pdf_text_takes_the_openrouter_answer_without_asking_anthropic(monkeypatch):
+    async def openrouter(prompt):
+        assert 'Filename: acme_job.pdf' in prompt
+        return {'category': 'saved_jd', 'quote': 'job posting text'}
+
+    async def no_sdk(**kwargs):
+        raise AssertionError('Anthropic was asked although OpenRouter answered')
+        yield
+
+    monkeypatch.setattr(tools, '_categorize_openrouter', openrouter)
+    monkeypatch.setattr(tools, 'sdk_query', no_sdk)
+    assert await tools._categorize_pdf_text('job posting text', 'acme_job.pdf') == 'saved_jd'
+
+
+async def test_categorize_pdf_text_falls_back_to_anthropic_when_openrouter_fails(monkeypatch):
+    asked = []
+
+    async def openrouter(prompt):
+        asked.append('openrouter')
+        raise RuntimeError('tool server down')
+
+    monkeypatch.setattr(tools, '_categorize_openrouter', openrouter)
+    _make_sdk_mock(monkeypatch, {'category': 'saved_jd', 'quote': 'job posting text'})
+    assert await tools._categorize_pdf_text('job posting text', 'acme_job.pdf') == 'saved_jd'
+    assert asked == ['openrouter']
+
+
+async def test_applied_metadata_takes_the_openrouter_answer_and_checks_its_citations(monkeypatch):
+    async def openrouter(prompt):
+        return {'company_name': 'Shopify', 'company_name_quote': 'Shopify', 'job_title': 'Principal Engineer',
+                'job_title_quote': 'Principal Engineer', 'is_recruiting_agency': False,
+                'is_recruiting_agency_quote': '', 'end_client_name': ''}
+
+    async def no_sdk(**kwargs):
+        raise AssertionError('Anthropic was asked although OpenRouter answered')
+        yield
+
+    monkeypatch.setattr(tools, '_applied_metadata_openrouter', openrouter)
+    monkeypatch.setattr(tools, 'sdk_query', no_sdk)
+    out = await tools._extract_applied_job_metadata('Shopify is hiring a Staff Engineer.', 'shopify_swe.pdf')
+    # The file never says Principal Engineer, so the title is dropped as it was on the Anthropic path.
+    assert out == {'company': 'Shopify', 'job_title': '', 'is_agency': False, 'end_client': ''}
+
+
+async def test_applied_metadata_falls_back_to_anthropic_when_openrouter_fails(monkeypatch):
+    _make_sdk_mock(monkeypatch, {'company_name': 'Shopify', 'company_name_quote': 'Shopify',
+                                 'job_title': 'Staff Engineer', 'job_title_quote': 'Staff Engineer',
+                                 'is_recruiting_agency': False, 'end_client_name': ''})
+    out = await tools._extract_applied_job_metadata('Shopify is hiring a Staff Engineer.', 'shopify_swe.pdf')
+    assert (out['company'], out['job_title']) == ('Shopify', 'Staff Engineer')
+
+
+def test_the_pdf_tasks_ask_the_single_turn_model_first_not_haiku():
+    from agentic_job_search import config
+    for model in (config.MODEL_NAME_APPLIED_JOB_METADATA, config.MODEL_NAME_PDF_CATEGORIZE):
+        assert model == config.MODEL_NAME_SINGLE_TURN
+        assert tools.route_for(model) == 'openrouter'
+
+
 async def test_categorize_pdf_text_returns_none_when_tool_not_called(monkeypatch):
     async def fake_sdk_query(**kwargs):
         return  # tool never called

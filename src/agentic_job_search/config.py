@@ -516,6 +516,11 @@ MODEL_NAME_SALARY_ESTIMATE = MODEL_NAME_SINGLE_TURN
 # The extraction loop is a short tool-calling conversation on the flash-tier single-turn model.
 MODEL_NAME_EXTRACTOR = MODEL_NAME_SINGLE_TURN
 MODEL_NAME_PAGE_FETCH = MODEL_NAME_SINGLE_TURN   # issues the web_fetch call (linkedin_exa)
+# Applied-job PDF metadata and Downloads PDF categorization, both text only (a scan is OCRed locally
+# first). On the single-turn model since 2026-12-16 (the user: Haiku is no longer a primary);
+# ANTHROPIC_MODEL_NAME_LOW answers only when this call fails.
+MODEL_NAME_APPLIED_JOB_METADATA = MODEL_NAME_SINGLE_TURN
+MODEL_NAME_PDF_CATEGORIZE = MODEL_NAME_SINGLE_TURN
 # Judges a LinkedIn job-page section nobody has classified yet: keep or remove. A judgement, so the
 # intelligence tier; called only for a section signature never seen before, then cached for good.
 MODEL_NAME_PAGE_SECTIONS = MODEL_NAME_SINGLE_TURN
@@ -839,7 +844,9 @@ FX_RATES_STALE_MAX_DAYS = 7
 # PDF categorizer read only the first 3000 raw chars, whitespace included, and said nothing).
 # Deterministic checks (regex gates) are never truncated at all: scanning the full text is free.
 #
-# Model-derived cap for PDF text sent to ANTHROPIC_MODEL_NAME_LOW. Kept at the 200K-token window of
+# Model-derived cap for PDF text sent to ANTHROPIC_MODEL_NAME_LOW, which since 2026-12-16 is the fallback behind
+# MODEL_NAME_PDF_CATEGORIZE / MODEL_NAME_APPLIED_JOB_METADATA: a prompt too long for the primary fails there and
+# reaches this window. Kept at the 200K-token window of
 # the previous Haiku (4.5) on purpose, though Haiku 5.5's window is 1M tokens (2026-10-19): its
 # price rises 5x per token once a prompt passes 100K tokens, and no PDF needs more. The
 # chars-per-token figure is a deliberately low estimate for English prose, so the char cap errs

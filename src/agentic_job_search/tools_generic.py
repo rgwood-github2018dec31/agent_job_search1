@@ -40,7 +40,9 @@ from agentic_job_search.config import (
     BLACKLIST_CONTEXT_DESCRIPTION_MAX_CHARS,
     EVAL_ERROR_MAX_RELEASES,
     JOB_MAX_AGE_DAYS,
+    MODEL_NAME_APPLIED_JOB_METADATA,
     MODEL_NAME_COMPANY_MATCH,
+    MODEL_NAME_PDF_CATEGORIZE,
     ORGANIZATION_CONFIDENCE_MAX,
     PDF_PROMPT_MAX_CHARS,
     PROJECT_DIR,
@@ -64,7 +66,7 @@ from agentic_job_search.config import (
 )
 from agentic_job_search.job_reference import candidate_reference, job_reference
 from agentic_job_search.text_budget import pages_to_prompt, snippet, truncate_reported
-from agentic_job_search.triage import chat_openrouter
+from agentic_job_search.triage import chat_openrouter, chat_openrouter_tool
 
 console = Console()
 
@@ -304,13 +306,40 @@ async def _grounded_applied_metadata(out: dict, source: str, filename: str) -> d
     return out
 
 
-async def _extract_applied_job_metadata(text: str, filename: str) -> dict:
-    """Extract company, title, and recruiter-agency signal from an applied-job PDF's text.
+_APPLIED_METADATA_SCHEMA = {
+    'type': 'object',
+    'properties': evidence.with_quotes({
+        'company_name': {'type': 'string', 'description': 'Name of the organization on the posting'},
+        'job_title': {'type': 'string', 'description': 'Job title of the role'},
+        'is_recruiting_agency': {
+            'type': 'boolean',
+            'description': (
+                'True if the poster is a staffing firm, recruiting agency, or job aggregator '
+                'reposting on behalf of another company, rather than the employer that '
+                'would actually hire.'
+            ),
+        },
+        'end_client_name': {
+            'type': 'string',
+            'description': 'The company that would actually hire, if the posting names one; otherwise an empty string',
+        },
+    }, _APPLIED_METADATA_CITED_FIELDS),
+    'required': ['company_name', 'job_title', 'is_recruiting_agency', 'end_client_name'],
+}
+_APPLIED_METADATA_TOOL_NAME = 'submit_applied_job_metadata'
+_APPLIED_METADATA_TOOL_DESCRIPTION = 'Submit the organization, title, agency signal and end client of this applied-job posting.'
 
-    Recruiting agencies and job aggregators repost roles on behalf of other companies, so the
-    name on the posting is often not the employer. Blocklisting such a name would suppress every
-    future listing that agency posts, hence the explicit is_recruiting_agency / end_client_name.
-    """
+
+async def _applied_metadata_openrouter(prompt: str) -> dict:
+    '''The metadata fields from MODEL_NAME_APPLIED_JOB_METADATA as a forced function call. Raises on any failure.'''
+    arguments, _reply = await chat_openrouter_tool(prompt, _APPLIED_METADATA_TOOL_NAME, _APPLIED_METADATA_TOOL_DESCRIPTION,
+                                                   _APPLIED_METADATA_SCHEMA, model=MODEL_NAME_APPLIED_JOB_METADATA)
+    return arguments
+
+
+async def _applied_metadata_anthropic(prompt: str, filename: str) -> dict | None:
+    '''The metadata fields from ANTHROPIC_MODEL_NAME_LOW, or None when it returned no structured output.
+    Raises AgentApiError on an API error.'''
     options = ClaudeAgentOptions(
         model=ANTHROPIC_MODEL_NAME_LOW,
         tools=[],
@@ -318,31 +347,31 @@ async def _extract_applied_job_metadata(text: str, filename: str) -> dict:
         setting_sources=[],
         strict_mcp_config=True,
         skills=[],
-        output_format={
-            'type': 'json_schema',
-            'schema': {
-                'type': 'object',
-                'properties': evidence.with_quotes({
-                    'company_name': {'type': 'string', 'description': 'Name of the organization on the posting'},
-                    'job_title': {'type': 'string', 'description': 'Job title of the role'},
-                    'is_recruiting_agency': {
-                        'type': 'boolean',
-                        'description': (
-                            'True if the poster is a staffing firm, recruiting agency, or job aggregator '
-                            'reposting on behalf of another company, rather than the employer that '
-                            'would actually hire.'
-                        ),
-                    },
-                    'end_client_name': {
-                        'type': 'string',
-                        'description': 'The company that would actually hire, if the posting names one; otherwise an empty string',
-                    },
-                }, _APPLIED_METADATA_CITED_FIELDS),
-                'required': ['company_name', 'job_title', 'is_recruiting_agency', 'end_client_name'],
-            },
-        },
+        output_format={'type': 'json_schema', 'schema': _APPLIED_METADATA_SCHEMA},
         cwd=str(PROJECT_DIR),
     )
+    async with aclosing(sdk_query(prompt=prompt, options=options)) as stream:
+        async for msg in stream:
+            if not isinstance(msg, ResultMessage):
+                continue
+            _raise_if_result_error(msg, f'Applied-job metadata extraction failed for {filename}')
+            if msg.structured_output:
+                job_trace.record('llm_call', transport='claude_agent_sdk', call_site='_extract_applied_job_metadata',
+                                 model=ANTHROPIC_MODEL_NAME_LOW, prompt=prompt, structured_output=msg.structured_output)
+                return dict(msg.structured_output)
+    return None
+
+
+async def _extract_applied_job_metadata(text: str, filename: str) -> dict:
+    """Extract company, title, and recruiter-agency signal from an applied-job PDF's text.
+
+    Recruiting agencies and job aggregators repost roles on behalf of other companies, so the
+    name on the posting is often not the employer. Blocklisting such a name would suppress every
+    future listing that agency posts, hence the explicit is_recruiting_agency / end_client_name.
+
+    Asks MODEL_NAME_APPLIED_JOB_METADATA first (2026-12-16, the user: Haiku is no longer a primary);
+    ANTHROPIC_MODEL_NAME_LOW answers when that call fails.
+    """
     # Citations are checked against exactly the text the model was shown, labels included: a quote
     # starting "Filename: …" copied from the prompt must be found (2026-10-28).
     source = f'Filename: {filename}\n\nJob posting text:\n{text}'
@@ -352,19 +381,23 @@ async def _extract_applied_job_metadata(text: str, filename: str) -> dict:
         'recruiting agency/aggregator rather than the hiring employer, and the end client if named. '
         + evidence.CITATION_INSTRUCTION
     )
-    async with aclosing(sdk_query(prompt=prompt, options=options)) as stream:
-        async for msg in stream:
-            if not isinstance(msg, ResultMessage):
-                continue
-            _raise_if_result_error(msg, f'Applied-job metadata extraction failed for {filename}')
-            if msg.structured_output:
-                out = await _grounded_applied_metadata(dict(msg.structured_output), source, filename)
-                return {
-                    'company': out.get('company_name', ''),
-                    'job_title': out.get('job_title', ''),
-                    'is_agency': bool(out.get('is_recruiting_agency', False)),
-                    'end_client': out.get('end_client_name', ''),
-                }
+    structured: dict | None = None
+    if route_for(MODEL_NAME_APPLIED_JOB_METADATA) == 'openrouter':
+        try:
+            structured = await _applied_metadata_openrouter(prompt)
+        except Exception as ex:
+            logger.warning(f'Applied-job metadata via {MODEL_NAME_APPLIED_JOB_METADATA} failed for {filename}, '
+                           f'falling back to {ANTHROPIC_MODEL_NAME_LOW}: {unwrap_exception(ex)}')
+    if structured is None:
+        structured = await _applied_metadata_anthropic(prompt, filename)
+    if structured:
+        out = await _grounded_applied_metadata(structured, source, filename)
+        return {
+            'company': out.get('company_name', ''),
+            'job_title': out.get('job_title', ''),
+            'is_agency': bool(out.get('is_recruiting_agency', False)),
+            'end_client': out.get('end_client_name', ''),
+        }
     logger.warning(f'No structured output extracting applied-job metadata for {filename}')
     console.print(f'[yellow]Warning: no structured output extracting metadata for {filename}[/yellow]')
     return {'company': '', 'job_title': '', 'is_agency': False, 'end_client': ''}
@@ -977,8 +1010,45 @@ def read_pdf_pages(pdf: Path) -> list[str]:
     return [(page.extract_text() or '').replace('\x00', '') for page in reader.pages]
 
 
-async def _categorize_pdf_text(text: str, filename: str) -> str | None:
-    '''Use agent SDK to assign a category label to a PDF. Returns a snake_case string.'''
+_PDF_CATEGORY_SCHEMA = {
+    'type': 'object',
+    'properties': {
+        'category': {
+            'type': 'string',
+            'description': (
+                'Category for the PDF. Use "saved_jd" for job descriptions/postings, '
+                '"other" for unrelated content, or a short snake_case label you derive '
+                'such as "resume", "contract", "invoice", "article".'
+            ),
+        },
+        'quote': {
+            'type': 'string',
+            # A category is a judgment no passage states, so the evidence model
+            # cannot relocate a stitched or labelled quote: it must match as cited.
+            'description': (
+                'ONE passage of the content that shows the category (e.g. the job '
+                'title line or the first sentence of the description), copied exactly '
+                'as written: no filename, no labels, no quote marks, no joining of '
+                'separate fragments'
+            ),
+        },
+    },
+    'required': ['category', 'quote'],
+}
+_PDF_CATEGORY_TOOL_NAME = 'submit_pdf_category'
+_PDF_CATEGORY_TOOL_DESCRIPTION = 'Submit the category of this PDF and one passage of it that shows the category.'
+
+
+async def _categorize_openrouter(prompt: str) -> dict:
+    '''The category answer from MODEL_NAME_PDF_CATEGORIZE as a forced function call. Raises on any failure.'''
+    arguments, _reply = await chat_openrouter_tool(prompt, _PDF_CATEGORY_TOOL_NAME, _PDF_CATEGORY_TOOL_DESCRIPTION,
+                                                   _PDF_CATEGORY_SCHEMA, model=MODEL_NAME_PDF_CATEGORIZE)
+    return arguments
+
+
+async def _categorize_anthropic(prompt: str, filename: str) -> dict | None:
+    '''The category answer from ANTHROPIC_MODEL_NAME_LOW, or None when it returned no structured output.
+    Raises AgentApiError on an API error.'''
     options = ClaudeAgentOptions(
         model=ANTHROPIC_MODEL_NAME_LOW,
         tools=[],
@@ -986,47 +1056,39 @@ async def _categorize_pdf_text(text: str, filename: str) -> str | None:
         setting_sources=[],
         strict_mcp_config=True,
         skills=[],
-        output_format={
-            'type': 'json_schema',
-            'schema': {
-                'type': 'object',
-                'properties': {
-                    'category': {
-                        'type': 'string',
-                        'description': (
-                            'Category for the PDF. Use "saved_jd" for job descriptions/postings, '
-                            '"other" for unrelated content, or a short snake_case label you derive '
-                            'such as "resume", "contract", "invoice", "article".'
-                        ),
-                    },
-                    'quote': {
-                        'type': 'string',
-                        # A category is a judgment no passage states, so the evidence model
-                        # cannot relocate a stitched or labelled quote: it must match as cited.
-                        'description': (
-                            'ONE passage of the content that shows the category (e.g. the job '
-                            'title line or the first sentence of the description), copied exactly '
-                            'as written: no filename, no labels, no quote marks, no joining of '
-                            'separate fragments'
-                        ),
-                    },
-                },
-                'required': ['category', 'quote'],
-            },
-        },
+        output_format={'type': 'json_schema', 'schema': _PDF_CATEGORY_SCHEMA},
         cwd=str(PROJECT_DIR),
     )
-    prompt = f'Filename: {filename}\n\nContent:\n{text}'
-    category: str | None = None
-    quote = ''
     async with aclosing(sdk_query(prompt=prompt, options=options)) as stream:
         async for msg in stream:
             if not isinstance(msg, ResultMessage):
                 continue
             _raise_if_result_error(msg, f'PDF categorization failed for {filename}')
             if msg.structured_output:
-                category = msg.structured_output.get('category', '')
-                quote = str(msg.structured_output.get('quote') or '')
+                job_trace.record('llm_call', transport='claude_agent_sdk', call_site='_categorize_pdf_text',
+                                 model=ANTHROPIC_MODEL_NAME_LOW, prompt=prompt, structured_output=msg.structured_output)
+                return dict(msg.structured_output)
+    return None
+
+
+async def _categorize_pdf_text(text: str, filename: str) -> str | None:
+    '''A snake_case category label for a PDF's text, or None to leave it uncategorized.
+
+    Asks MODEL_NAME_PDF_CATEGORIZE first (2026-12-16, the user: Haiku is no longer a primary);
+    ANTHROPIC_MODEL_NAME_LOW answers when that call fails. Text only: a scanned PDF goes to
+    _categorize_scanned_pdf (local OCR) instead.'''
+    prompt = f'Filename: {filename}\n\nContent:\n{text}'
+    structured: dict | None = None
+    if route_for(MODEL_NAME_PDF_CATEGORIZE) == 'openrouter':
+        try:
+            structured = await _categorize_openrouter(prompt)
+        except Exception as ex:
+            logger.warning(f'PDF categorization via {MODEL_NAME_PDF_CATEGORIZE} failed for {filename}, '
+                           f'falling back to {ANTHROPIC_MODEL_NAME_LOW}: {unwrap_exception(ex)}')
+    if structured is None:
+        structured = await _categorize_anthropic(prompt, filename)
+    category = structured.get('category', '') if structured else None
+    quote = str(structured.get('quote') or '') if structured else ''
     if category is not None:
         # Verify Source Reference: a category stands only on words of the file. One that cannot be
         # grounded leaves the file uncategorized (logged by verify_claims), to be asked next run.
