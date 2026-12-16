@@ -299,8 +299,9 @@ NARRATION_CONDUCT_ALERT_KINDS = frozenset({
 SCRAPER_DATE_POSTED_SECONDS = 604800
 SCRAPER_DATE_POSTED_LABEL = 'Past week'
 
-# Experience-level chip option. Individual-contributor seniority only: Manager / Director /
-# Executive are people-management, which the query generator already excludes by title.
+# Experience-level chip option. LinkedIn files most Engineering Lead and Engineering Manager roles
+# (in the queries since 2026-12-16) as Mid-Senior too; Director / Executive hold the Head of /
+# Director / VP titles the query generator still excludes by title.
 SCRAPER_EXPERIENCE_LABEL = 'Senior'
 
 # --- UI contract -----------------------------------------------------------------------------

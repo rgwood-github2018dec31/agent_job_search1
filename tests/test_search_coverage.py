@@ -259,6 +259,42 @@ def test_classify_jobs_buckets(pipeline_record):
     assert coverage.coverage_ratio(classified) == (3, 5)
 
 
+def test_jobs_stage_1_skipped_count_as_seen(tmp_path: Path):
+    '''A job Stage 1 skipped has no Processed Job Record; the audit log is what shows it was listed.'''
+    processed = tmp_path / 'processed_jobs'
+    processed.mkdir()
+    audit = tmp_path / 'audit_logs'
+    audit.mkdir()
+    (audit / 'audit-2026Dec07-1.md').write_text(
+        '| Contoso, Inc. | Staff AI Engineer | already_applied |  | https://www.linkedin.com/jobs/view/700/ |  |\n'
+        '| Umbrella | Principal Engineer | too_old |  | https://www.linkedin.com/jobs/view/800/ |  |\n',
+        encoding='utf-8')
+    record = coverage.load_pipeline_record(tmp_path, processed)
+    assert record.applied_skip_companies == {'contoso inc'}
+
+    async def classify(text: str) -> dict:
+        return {'countries': ['Canada']}
+
+    jobs = [
+        alert('700', 'Contoso, Inc.', 'Staff AI Engineer'),
+        alert('701', 'CONTOSO INC', 'AI Platform Engineer'),   # never listed, but its company is skipped
+        alert('800', 'Umbrella', 'Principal Engineer'),
+        alert('900', 'Initech', 'AI Architect'),
+    ]
+    classified = asyncio.run(coverage.classify_jobs(jobs, record, ['Canada'], classify))
+    assert [(item.job.job_id, item.bucket, item.detail) for item in classified] == [
+        ('700', coverage.BUCKET_SKIPPED_APPLIED_COMPANY, 'already_applied'),
+        ('701', coverage.BUCKET_SKIPPED_APPLIED_COMPANY, coverage.DETAIL_COMPANY_SKIPPED),
+        ('800', coverage.BUCKET_SEEN_NOT_RATED, 'too_old'),
+        ('900', coverage.BUCKET_NEVER_SEEN, ''),
+    ]
+    assert coverage.coverage_ratio(classified) == (3, 4)
+    summary = coverage.build_telegram_summary(classified, {}, tmp_path / 'r.md', [])
+    assert '3/4 emailed in-region jobs listed (2 skipped as at companies already applied to); 1 never seen' in summary
+    report = coverage.build_report(classified, {}, [], (date(2026, 12, 2), date(2026, 12, 9)), [])
+    assert f'| {coverage.BUCKET_SKIPPED_APPLIED_COMPANY} | 2 |' in report
+
+
 def test_unknown_or_broad_location_counts_as_in_region():
     assert coverage.in_search_regions({'countries': []}, ['Canada'])
     assert coverage.in_search_regions({'countries': ['United States'], 'broad_area': True}, ['Canada'])

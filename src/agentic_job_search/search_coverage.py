@@ -60,11 +60,18 @@ EMAIL_KIND_RECOMMENDED = 'recommended'  # every other job LinkedIn put in an ema
 BUCKET_SEEN_RATED = 'seen_rated'
 BUCKET_SEEN_NOT_RATED = 'seen_not_rated'
 BUCKET_SIBLING_SEEN = 'sibling_seen'
+# Stage 1 skipped it as already applied: its own card, or another card of the same company. Read
+# from the audit logs, so the check follows Stage 1's own decision (names, overlap verdicts) rather
+# than re-deciding it (2026-12-16: 8 of 24 "never seen" jobs were such skips).
+BUCKET_SKIPPED_APPLIED_COMPANY = 'skipped_applied_company'
 BUCKET_OUT_OF_SEARCH_REGION = 'out_of_search_region'
 BUCKET_NEVER_SEEN = 'never_seen'
-BUCKETS = (BUCKET_SEEN_RATED, BUCKET_SEEN_NOT_RATED, BUCKET_SIBLING_SEEN,
+BUCKETS = (BUCKET_SEEN_RATED, BUCKET_SEEN_NOT_RATED, BUCKET_SIBLING_SEEN, BUCKET_SKIPPED_APPLIED_COMPANY,
            BUCKET_OUT_OF_SEARCH_REGION, BUCKET_NEVER_SEEN)
-SEEN_BUCKETS = frozenset({BUCKET_SEEN_RATED, BUCKET_SEEN_NOT_RATED, BUCKET_SIBLING_SEEN})
+SEEN_BUCKETS = frozenset({BUCKET_SEEN_RATED, BUCKET_SEEN_NOT_RATED, BUCKET_SIBLING_SEEN,
+                          BUCKET_SKIPPED_APPLIED_COMPANY})
+AUDIT_STATUS_ALREADY_APPLIED = 'already_applied'
+DETAIL_COMPANY_SKIPPED = 'company skipped as already applied'
 REGION_NAME_EUROPEAN_UNION = 'european union'
 
 # A job block in the plain-text body ends at its "View job:" line. `comm/` appears in email links.
@@ -442,6 +449,7 @@ class PipelineRecord:
     ids_by_company_title: dict[tuple[str, str], str] = field(default_factory=dict)
     ratings: dict[str, int] = field(default_factory=dict)
     audit_statuses: dict[str, str] = field(default_factory=dict)
+    applied_skip_companies: set[str] = field(default_factory=set)   # folded companies Stage 1 skipped as applied
 
 
 def load_pipeline_record(run_dir: Path = RUN_DIR, processed_dir: Path = PROCESSED_JOBS_DIR) -> PipelineRecord:
@@ -466,6 +474,8 @@ def load_pipeline_record(run_dir: Path = RUN_DIR, processed_dir: Path = PROCESSE
         for line in audit_path.read_text(encoding='utf-8', errors='replace').splitlines():
             if match := AUDIT_ROW_RE.match(line):
                 record.audit_statuses[match.group('job_id')] = match.group('status')
+                if match.group('status') == AUDIT_STATUS_ALREADY_APPLIED and fold(match.group('company')):
+                    record.applied_skip_companies.add(fold(match.group('company')))
     return record
 
 
@@ -518,6 +528,14 @@ async def classify_jobs(
         if sibling:
             classified.append(ClassifiedJob(job, BUCKET_SIBLING_SEEN, record.ratings.get(sibling),
                                             f'sibling {sibling}'))
+            continue
+        status = record.audit_statuses.get(job.job_id)
+        if status is not None:
+            bucket = BUCKET_SKIPPED_APPLIED_COMPANY if status == AUDIT_STATUS_ALREADY_APPLIED else BUCKET_SEEN_NOT_RATED
+            classified.append(ClassifiedJob(job, bucket, None, status))
+            continue
+        if fold(job.company) in record.applied_skip_companies:
+            classified.append(ClassifiedJob(job, BUCKET_SKIPPED_APPLIED_COMPANY, None, DETAIL_COMPANY_SKIPPED))
             continue
         if region_names and job.location:
             geography = await classify_location(job.location)
@@ -636,8 +654,10 @@ def build_telegram_summary(classified: list[ClassifiedJob], replayed_now: dict[s
     never_seen = sum(1 for item in classified if item.bucket == BUCKET_NEVER_SEEN)
     applied_missed = sum(1 for item in classified
                          if item.bucket == BUCKET_NEVER_SEEN and item.job.email_kind == EMAIL_KIND_APPLIED)
-    lines = [f'🔎 Search coverage: {seen}/{in_region} emailed in-region jobs listed; {never_seen} never seen '
-             f'({applied_missed} you applied to); {len(replayed_now)} replayed now.']
+    skipped_applied = sum(1 for item in classified if item.bucket == BUCKET_SKIPPED_APPLIED_COMPANY)
+    lines = [f'🔎 Search coverage: {seen}/{in_region} emailed in-region jobs listed ({skipped_applied} skipped as at '
+             f'companies already applied to); {never_seen} never seen ({applied_missed} you applied to); '
+             f'{len(replayed_now)} replayed now.']
     by_id = {item.job.job_id: item.job for item in classified}
     for job_id, replay in replayed_now.items():
         if (replay.get('rating') or 0) >= COVERAGE_NOTIFY_MIN_RATING and job_id in by_id:
