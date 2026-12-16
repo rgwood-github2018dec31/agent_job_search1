@@ -29,3 +29,17 @@ The cause is not known. It may be longer thinking when GLM is made to call a fun
   (costs cents; needs a go-ahead). Compare time, completion tokens and timeouts.
 - If the function call is no slower, drop GLM from `MODEL_NAME_RATING_TEXT_REPLY`. Otherwise record the cause
   in requirements.md (Known open issues) and keep it in text.
+
+## 2. Next run: Stage 1b on the remote DeepSeek, then revert (queued 2026-12-16)
+
+The user's choice for the next run only: Stage 1b on `MODEL_NAME_SCRAPER_REMOTE_DEEPSEEK4_1_FLASH` instead of the
+local `MODEL_NAME_SCRAPER_LOCAL_QWEN4`, to compare time and yield with the recent local runs. Set in config, not by
+flag (the user's choice), so the command is the plain one:
+
+    python main.py -n
+
+### After the run
+
+- Revert `config.MODEL_NAME_SCRAPER` to `MODEL_NAME_SCRAPER_LOCAL_QWEN4` and drop the TEMPORARY comment above it.
+- Compare Stage 1b minutes, cost and `Stage 1b yield` lines with run-2026-12-15_122057 (qwen4) and
+  run-2026-12-11_155525 (DeepSeek), and remove this entry.

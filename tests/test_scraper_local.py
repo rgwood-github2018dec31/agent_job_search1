@@ -459,7 +459,9 @@ async def test_the_model_reads_the_pending_selection_note():
 
 def test_the_default_scraper_is_qwen4_with_a_deepseek_fallback():
     from agentic_job_search import config
-    assert config.MODEL_NAME_SCRAPER == config.MODEL_NAME_SCRAPER_LOCAL_QWEN4
+    # The remote DeepSeek is a temporary one-run choice (the user, 2026-12-16; docs/queue.md).
+    assert config.MODEL_NAME_SCRAPER in (config.MODEL_NAME_SCRAPER_LOCAL_QWEN4,
+                                         config.MODEL_NAME_SCRAPER_REMOTE_DEEPSEEK4_1_FLASH)
     assert so.scraper_model_problem(config.MODEL_NAME_SCRAPER) is None
     assert config.SCRAPER_REMOTE_MODEL == config.MODEL_NAME_SCRAPER_REMOTE_DEEPSEEK4_1_FLASH
     assert agent.route_for(config.SCRAPER_REMOTE_MODEL) == 'openrouter'
@@ -469,8 +471,8 @@ def test_every_fallback_model_differs_from_its_primary():
     '''The user's rule (2026-12-11): a fallback is always a different model from the one it backs up.'''
     from agentic_job_search import config
     assert config.MODEL_NAME_SALARY_LOCAL_FALLBACK != config.MODEL_NAME_SALARY
-    # One local model per run (the user's rule, 2026-12-11): the salary fallback is the scraper's.
-    assert config.MODEL_NAME_SALARY_LOCAL_FALLBACK == config.MODEL_NAME_SCRAPER
+    # One local model per run (the user's rule, 2026-12-11): the salary fallback is the local scraper model.
+    assert config.MODEL_NAME_SALARY_LOCAL_FALLBACK == config.MODEL_NAME_SCRAPER_LOCAL_QWEN4
     assert agent.route_for(config.MODEL_NAME_SALARY_LOCAL_FALLBACK) == 'ollama'
     assert config.MODEL_NAME_RATING not in config.MODEL_NAME_RATING_FALLBACKS
     if agent.route_for(config.MODEL_NAME_SCRAPER) == 'ollama':

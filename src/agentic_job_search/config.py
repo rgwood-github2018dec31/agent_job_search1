@@ -541,7 +541,9 @@ MODEL_NAME_PAGE_SECTIONS = MODEL_NAME_SINGLE_TURN
 MODEL_NAME_SCRAPER_LOCAL_QWEN3_6 = 'qwen3.6:35b-mlx'
 MODEL_NAME_SCRAPER_LOCAL_QWEN4 = 'qwen4:35b-a3b-nvfp4'
 MODEL_NAME_SCRAPER_REMOTE_DEEPSEEK4_1_FLASH = 'deepseek/deepseek-v4.1-flash-1214'
-MODEL_NAME_SCRAPER = MODEL_NAME_SCRAPER_LOCAL_QWEN4
+# TEMPORARY (the user, 2026-12-16): Stage 1b on the remote DeepSeek for one run, to compare with the local
+# qwen4 runs. Revert to MODEL_NAME_SCRAPER_LOCAL_QWEN4 after that run (docs/queue.md).
+MODEL_NAME_SCRAPER = MODEL_NAME_SCRAPER_REMOTE_DEEPSEEK4_1_FLASH
 # The OpenRouter scraper a local MODEL_NAME_SCRAPER hands over to: for the whole run when the local
 # model is not available at run start (Preflight Local Model), and for each query the local loop
 # failed. Its reasons are the DeepSeek paragraph above (~$0.06 per query, against Haiku's fallback).
@@ -551,7 +553,9 @@ SCRAPER_REMOTE_MODEL = MODEL_NAME_SCRAPER_REMOTE_DEEPSEEK4_1_FLASH
 # 2026-12-11): the Stage 1b model, which Stage 2 finds still loaded. A fallback is always a different
 # model from its primary (the user's rule, 2026-12-11). A local --scraper-model
 # (SCRAPER_MODEL_OVERRIDE) replaces it for that run (salary.salary_local_fallback_model).
-MODEL_NAME_SALARY_LOCAL_FALLBACK = MODEL_NAME_SCRAPER
+# Pinned to the local model itself, not MODEL_NAME_SCRAPER, so a remote scraper never makes the fallback
+# equal to MODEL_NAME_SALARY.
+MODEL_NAME_SALARY_LOCAL_FALLBACK = MODEL_NAME_SCRAPER_LOCAL_QWEN4
 # Run-scoped override for MODEL_NAME_SCRAPER (CLI --scraper-model, scripts/compare_scraper_models.py).
 # None keeps MODEL_NAME_SCRAPER. A local Ollama tag runs the same function-calling loop through
 # tools_llm_local instead of OpenRouter (2026-11-24, to compare local models on Stage 1b, the
