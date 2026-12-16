@@ -113,7 +113,7 @@ async def test_local_prompt_over_the_context_window_stops_before_sending(monkeyp
 @pytest.mark.parametrize('model, ok', [
     (LOCAL_MODEL, True),
     ('hf.co/bartowski/nex-agi_Nex-N2.5-mini-GGUF:Q4_K_M', True),
-    ('deepseek/deepseek-v4.1-flash-1017', True),
+    ('deepseek/deepseek-v4.1-flash-1214', True),
     ('mlx-lm-server:org/repo', False),
     ('claude-haiku-5-5', False),
 ])
@@ -238,7 +238,7 @@ def test_only_the_newest_page_results_stay_whole_and_each_stub_says_what_was_cut
 
 def test_the_window_applies_to_local_models_and_leaves_openrouter_unchanged():
     assert so.page_results_kept_for(LOCAL_MODEL) == so.SCRAPER_LOCAL_PAGE_RESULTS_KEPT
-    assert so.page_results_kept_for('deepseek/deepseek-v4.1-flash-1017') == so.SCRAPER_OPENROUTER_PAGE_RESULTS_KEPT
+    assert so.page_results_kept_for('deepseek/deepseek-v4.1-flash-1214') == so.SCRAPER_OPENROUTER_PAGE_RESULTS_KEPT
 
 
 def _local_reply(tool_name: str | None, prompt_eval_count: int = 900) -> str:

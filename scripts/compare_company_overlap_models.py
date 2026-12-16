@@ -35,7 +35,7 @@ logger = logging.getLogger('compare_company_overlap_models')
 
 LOCAL_MODELS_DEFAULT = ('granite4.1:3b', 'qwen3.5:9b-q8_0', 'gpt-oss:20b', 'qwen3.6:35b-mlx')
 # anthropic/claude-opus-5.5 is left out: it refuses a forced tool_choice (HTTP 400), so it scored 0/88 on 2026-11-20.
-REMOTE_MODELS_DEFAULT = ('deepseek/deepseek-v4.1-flash-1017', 'z-ai/glm-5.3-flash', 'z-ai/glm-5.3')
+REMOTE_MODELS_DEFAULT = ('deepseek/deepseek-v4.1-flash-1214', 'z-ai/glm-5.3-flash', 'z-ai/glm-5.3')
 LOCAL_PURPOSE_SLUG = 'company-overlap-model-compare'
 PERCENTILE_90 = 0.9
 REPORT_STAMP_FORMAT = '%Y-%m-%d-%H%M'   # one report per run, never overwriting an earlier one

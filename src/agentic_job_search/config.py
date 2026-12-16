@@ -444,8 +444,8 @@ SCRAPER_REQUIRED_BROWSER_TOOLS = [
 # Repoint a const at a different family to change the route; repoint it within a family
 # to change only the model.
 
-# The dated snapshot published 2026-10-17; the undated id is the earlier 2026-09 release.
-OPENROUTER_MODEL_NAME_DEEPSEEK_V41_FLASH = 'deepseek/deepseek-v4.1-flash-1017'
+# The dated snapshot published 2026-12-14 (was -1017 until 2026-12-15); the undated id is the earlier 2026-09 release.
+OPENROUTER_MODEL_NAME_DEEPSEEK_V41_FLASH = 'deepseek/deepseek-v4.1-flash-1214'
 # Every single-turn OpenRouter call (and the extract loop) runs on this model, served on the
 # endpoint endpoint_pin.py chooses per run. It replaced the shared glm-5.3-flash default on
 # 2026-10-18, after four glm hangs each burned a full call timeout on 2026-10-16.
@@ -539,7 +539,7 @@ MODEL_NAME_PAGE_SECTIONS = MODEL_NAME_SINGLE_TURN
 # cannot do falls to SCRAPER_REMOTE_MODEL below, not to the Anthropic scraper.
 MODEL_NAME_SCRAPER_LOCAL_QWEN3_6 = 'qwen3.6:35b-mlx'
 MODEL_NAME_SCRAPER_LOCAL_QWEN4 = 'qwen4:35b-a3b-nvfp4'
-MODEL_NAME_SCRAPER_REMOTE_DEEPSEEK4_1_FLASH = 'deepseek/deepseek-v4.1-flash-1017'
+MODEL_NAME_SCRAPER_REMOTE_DEEPSEEK4_1_FLASH = 'deepseek/deepseek-v4.1-flash-1214'
 MODEL_NAME_SCRAPER = MODEL_NAME_SCRAPER_LOCAL_QWEN4
 # The OpenRouter scraper a local MODEL_NAME_SCRAPER hands over to: for the whole run when the local
 # model is not available at run start (Preflight Local Model), and for each query the local loop
@@ -640,7 +640,7 @@ SCRAPER_ANTHROPIC_FALLBACK_MAX_COST_USD = 1.50
 # default: a scraper model without an entry here fails fast, before any LinkedIn traffic, rather
 # than silently accepting 4-bit quality.
 SCRAPER_MIN_BITS_PER_WEIGHT: dict[str, int] = {
-    'deepseek/deepseek-v4.1-flash-1017': 8,
+    'deepseek/deepseek-v4.1-flash-1214': 8,
 }
 # A query whose effective $/M prompt tokens exceeds the chosen endpoint's estimate by this factor
 # raises a run alert: the week this pin fixes cost ~$5-7 extra with nothing flagging it.

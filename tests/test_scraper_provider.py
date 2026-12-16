@@ -37,7 +37,7 @@ def _openrouter_scraper_default(monkeypatch):
     monkeypatch.setattr(so, 'MODEL_NAME_SCRAPER', OPENROUTER_MODEL_NAME_SCRAPER)
     monkeypatch.setattr(agent, 'MODEL_NAME_SCRAPER', OPENROUTER_MODEL_NAME_SCRAPER)
 
-MODEL = 'deepseek/deepseek-v4.1-flash-1017'
+MODEL = 'deepseek/deepseek-v4.1-flash-1214'
 MIN_BITS = SCRAPER_MIN_BITS_PER_WEIGHT[MODEL]
 
 

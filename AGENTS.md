@@ -143,7 +143,7 @@ python main.py -n --no-job-audit       # Skip the end-of-run Job Audit PDF
 python main.py -n --job-and-company-pages-via signed-out-http-get  # Stage 2 reads pages with our own signed-out GET (default: Exa via OpenRouter)
 python main.py -n --job-and-company-pages-via signed-in-browser  # Stage 2 reads job pages through the account
 python main.py -n --shadow-model mlx-lm-server:<org>/<repo>  # Data collection: a local model answers every single-turn remote call too, and the remote model gives its confidence (run_dir/shadow_calls/)
-python main.py -n --scraper-model deepseek/deepseek-v4.1-flash-1017  # Stage 1b on another model this run (default MODEL_NAME_SCRAPER: local qwen3.6:35b-mlx; failed queries re-run on SCRAPER_REMOTE_MODEL)
+python main.py -n --scraper-model deepseek/deepseek-v4.1-flash-1214  # Stage 1b on another model this run (default MODEL_NAME_SCRAPER: local qwen3.6:35b-mlx; failed queries re-run on SCRAPER_REMOTE_MODEL)
 python main.py -n --scraper-snapshot-prune off  # Show Stage 1b the whole snapshot this run (default SCRAPER_SNAPSHOT_PRUNE_LEVEL: cards)
 uv run python scripts/compare_scraper_models.py  # Same Stage 1b queries with several scraper models (drives the account; no records); run_dir/replays/scraper-compare-*/report.md
 uv run python scripts/compare_scraper_models_offline.py  # One Stage 1b turn per local model on saved pages, no LinkedIn; run it before a live comparison

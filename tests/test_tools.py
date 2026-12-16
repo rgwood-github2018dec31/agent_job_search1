@@ -5223,7 +5223,7 @@ async def test_resolve_salary_falls_back_to_the_local_model(monkeypatch, tmp_pat
 @pytest.mark.parametrize('override, expected', [
     (None, config.MODEL_NAME_SALARY_LOCAL_FALLBACK),
     ('qwen4:35b-a3b-nvfp4', 'qwen4:35b-a3b-nvfp4'),
-    ('deepseek/deepseek-v4.1-flash-1017', config.MODEL_NAME_SALARY_LOCAL_FALLBACK),
+    ('deepseek/deepseek-v4.1-flash-1214', config.MODEL_NAME_SALARY_LOCAL_FALLBACK),
 ])
 async def test_resolve_salary_local_fallback_is_the_runs_local_scraper_model(monkeypatch, tmp_path, override, expected):
     '''A local --scraper-model is the model Stage 1b left loaded; a remote one leaves the default.'''
