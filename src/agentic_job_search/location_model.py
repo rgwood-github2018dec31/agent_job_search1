@@ -29,6 +29,7 @@ from agentic_job_search import evidence, preferences
 from agentic_job_search.config import GATE_FIELDS_ATTEMPTS, GATE_FIELDS_TEMPERATURE, MODEL_NAME_GATE_FIELDS
 from agentic_job_search.gate_fields import header_facts
 from agentic_job_search.location import EU_MEMBER_STATES, classify_location, location_token_matches
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.triage import chat_openrouter, extract_json_object
 
 logger = logging.getLogger(__name__)
@@ -270,7 +271,7 @@ async def ask(page_text: str, header_location: str, header_workplace: str, subje
     failures = []
     for attempt in range(1, GATE_FIELDS_ATTEMPTS + 1):
         try:
-            reply = await chat_openrouter(question(page_text, facts), SYSTEM, MODEL_NAME_LOCATION,
+            reply = await chat_openrouter(question(page_text, facts), SYSTEM, model_for('gate_fields'),
                                           temperature=GATE_FIELDS_TEMPERATURE)
         except Exception as ex:
             failures.append(f'attempt {attempt}: {type(ex).__name__}: {ex}')
@@ -284,7 +285,7 @@ async def ask(page_text: str, header_location: str, header_workplace: str, subje
             continue
         await ground(job, f'{page_text}\n\n{facts}', subject, stage_stats)
         return job
-    raise RuntimeError(f'Ask Location Model ({subject}, {MODEL_NAME_LOCATION}): every attempt failed: {failures}')
+    raise RuntimeError(f'Ask Location Model ({subject}, {model_for("gate_fields")}): every attempt failed: {failures}')
 
 
 # --- Decide Location Eligibility -------------------------------------------------------------------
@@ -426,7 +427,7 @@ async def adjudicate(page_text: str, job: JobLocation, decision: Decision, profi
     prompt = (f'--- PAGE ---\n{page_text}\n--- END PAGE ---\n\n{header_facts(job.header_location, job.header_workplace)}'
               f'\n\nWhat was read: {asdict(job)}\n\n{user}\n\nWhy code could not decide: {decision.reason}\n\n'
               f'{ADJUDICATE_DEFINITION}')
-    reply = await chat_openrouter(prompt, SYSTEM, MODEL_NAME_LOCATION, temperature=GATE_FIELDS_TEMPERATURE)
+    reply = await chat_openrouter(prompt, SYSTEM, model_for('gate_fields'), temperature=GATE_FIELDS_TEMPERATURE)
     if stage_stats is not None:
         stage_stats['cost'] = stage_stats.get('cost', 0.0) + reply.cost_usd
     try:

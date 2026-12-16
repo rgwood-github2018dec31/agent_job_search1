@@ -33,12 +33,12 @@ from utils_tools_n_agents_common.mcp_client import unwrap_exception
 
 from agentic_job_search import cache_io
 from agentic_job_search.config import (
-    MODEL_NAME_SALARY_ESTIMATE,
     SALARY_ESTIMATE_BASIS_MAX_CHARS,
     SALARY_ESTIMATE_MAX_SPREAD_RATIO,
     SALARY_ESTIMATE_TEXT_MAX_CHARS,
 )
 from agentic_job_search.job_reference import candidate_reference
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.preferences import RUN_DIR
 from agentic_job_search.salary import SALARY_CURRENCIES, SALARY_PERIODS, salary_facts_of
 from agentic_job_search.text_budget import snippet, truncate_reported_middle
@@ -208,7 +208,7 @@ async def estimate_salary(
         body, SALARY_ESTIMATE_TEXT_MAX_CHARS, f'salary estimate input for {candidate_reference(candidate)}'
     ))
     try:
-        reply = await chat_openrouter(prompt, model=MODEL_NAME_SALARY_ESTIMATE)
+        reply = await chat_openrouter(prompt, model=model_for('salary_estimate'))
         answer = reply.parse(what=f'salary estimate for {candidate_reference(candidate)}')
         result = reply.parse(_coerce, f'salary estimate for {candidate_reference(candidate)}')
     except Exception as ex:

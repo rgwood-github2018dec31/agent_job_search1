@@ -13,9 +13,10 @@ The model never supplies a date or a year. A model once turned '17 hours ago' in
 import logging
 
 from agentic_job_search import evidence, job_trace
-from agentic_job_search.config import MODEL_NAME_POSTING_AGE, POSTING_AGE_HEADER_MAX_CHARS, POSTING_AGE_TEMPERATURE
+from agentic_job_search.config import POSTING_AGE_HEADER_MAX_CHARS, POSTING_AGE_TEMPERATURE
 from agentic_job_search.job_reference import candidate_reference
 from agentic_job_search.linkedin_page import posted_age_from_text
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.triage import UnusableToolCallError, chat_openrouter_tool
 
 logger = logging.getLogger(__name__)
@@ -56,14 +57,14 @@ async def ask_posting_age(candidate: dict, page_text: str, stage_stats: dict) ->
     try:
         arguments, reply = await chat_openrouter_tool(
             question(header_text), TOOL_NAME, TOOL_DESCRIPTION, OUTPUT_SCHEMA,
-            system=SYSTEM, model=MODEL_NAME_POSTING_AGE, temperature=POSTING_AGE_TEMPERATURE)
+            system=SYSTEM, model=model_for('posting_age'), temperature=POSTING_AGE_TEMPERATURE)
     except UnusableToolCallError as ex:   # already names the call, its metadata and its arguments
         stage_stats['cost'] = stage_stats.get('cost', 0.0) + ex.cost_usd
         logger.warning(f'Read Posting Age ({subject}): unusable reply ({ex}) — no posting age')
         job_trace.record('posting_age', source='none', error=str(ex))
         return ''
     except Exception as ex:
-        logger.warning(f'Read Posting Age ({subject}): {MODEL_NAME_POSTING_AGE} {TOOL_NAME} failed: '
+        logger.warning(f'Read Posting Age ({subject}): {model_for("posting_age")} {TOOL_NAME} failed: '
                        f'{type(ex).__name__}: {ex} — no posting age')
         job_trace.record('posting_age', source='none', error=f'{type(ex).__name__}: {ex}')
         return ''

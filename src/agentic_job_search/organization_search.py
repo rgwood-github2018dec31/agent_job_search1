@@ -32,11 +32,11 @@ from agentic_job_search import cache_io, evidence, job_trace, web_search
 from agentic_job_search.applied_organizations import AppliedOrganization, fold_exact, records_fingerprint
 from agentic_job_search.company_domain import CompanyIdentity, registrable_domain
 from agentic_job_search.config import (
-    MODEL_NAME_ORGANIZATION_SEARCH,
     ORGANIZATION_CONFIDENCE_MAX,
     ORGANIZATION_CONFIDENCE_MIN,
     ORGANIZATION_MATCH_HIGH_CONFIDENCE,
 )
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.preferences import RUN_DIR
 from agentic_job_search.triage import chat_openrouter_tool
 
@@ -174,7 +174,7 @@ async def _ask_organization_options(name: str, posting: str, remaining: list[App
                             posting=posting, listing=listing, web=web)
     try:
         arguments, reply = await chat_openrouter_tool(
-            prompt, _TOOL, 'Submit the options with their confidences', _PARAMETERS, model=MODEL_NAME_ORGANIZATION_SEARCH)
+            prompt, _TOOL, 'Submit the options with their confidences', _PARAMETERS, model=model_for('organization_search'))
     except Exception as ex:
         stage_stats['cost'] = stage_stats.get('cost', 0.0) + getattr(ex, 'cost_usd', 0.0)
         raise
@@ -241,7 +241,7 @@ def _to_cache(key: str, fingerprint: str, match: OrganizationMatch, name: str) -
     cache = cache_io.load(ORGANIZATION_MATCHES_PATH, 'organization match cache')
     cache[key] = {'name': name, 'fingerprint': fingerprint, 'record': match.record.key if match.record else '',
                   'step': match.step, 'reason': match.reason, 'options': match.options,
-                  'decided_on': date.today().isoformat(), 'model': MODEL_NAME_ORGANIZATION_SEARCH}
+                  'decided_on': date.today().isoformat(), 'model': model_for('organization_search')}
     cache_io.save(ORGANIZATION_MATCHES_PATH, cache, 'organization match cache')
 
 

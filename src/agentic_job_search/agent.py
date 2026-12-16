@@ -66,6 +66,7 @@ from agentic_job_search import (
     job_trace,
     location,
     location_review,
+    model_roles,
     organization_search,
     rating_inputs,
     scrape_openrouter,
@@ -74,7 +75,6 @@ from agentic_job_search import (
     system_sleep,
     tool_server,
 )
-from agentic_job_search import config as config_module
 from agentic_job_search.applied_organizations import fold_exact
 from agentic_job_search.company_domain import CompanyIdentity
 from agentic_job_search.config import (
@@ -110,9 +110,6 @@ from agentic_job_search.config import (
     MAX_REFERENCE_JOBS,
     MAX_SEARCH_QUERIES,
     MINUTES_PER_HOUR,
-    MODEL_NAME_EXTRACTOR,
-    MODEL_NAME_QUERY,
-    MODEL_NAME_RATING,
     MODEL_NAME_RATING_FALLBACKS,
     MODEL_NAME_SCRAPER,
     MODEL_NAME_SINGLE_TURN,
@@ -225,6 +222,7 @@ from agentic_job_search.linkedin_signed_out import (
     read_job_page_signed_out,
 )
 from agentic_job_search.location import classify_location, is_eu_member, location_token_matches
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.posting_age import ask_posting_age
 from agentic_job_search.role_languages_estimate import estimate_role_languages
 from agentic_job_search.salary import (
@@ -1152,7 +1150,7 @@ QUERY_JSON_INSTRUCTIONS = (
 # Verify Source Reference: exempt — a search query is a generated choice of what to look for, not a fact about the input.
 async def _generate_queries_openrouter(prompt: str, stage_stats: dict | None) -> list[str]:
     '''Query generation via the OpenRouter MCP server. Raises on any failure.'''
-    reply = await chat_openrouter(f'{prompt}\n\n{QUERY_JSON_INSTRUCTIONS}', model=MODEL_NAME_QUERY)
+    reply = await chat_openrouter(f'{prompt}\n\n{QUERY_JSON_INSTRUCTIONS}', model=model_for('query'))
     if stage_stats is not None:
         stage_stats['cost'] += reply.cost_usd
 
@@ -1214,12 +1212,12 @@ async def generate_search_queries(stage_stats: dict | None = None) -> list[str]:
     prompt = f'{context}\n\n{build_query_generation_instructions()}'
 
     provider = ''
-    if route_for(MODEL_NAME_QUERY) == 'openrouter':
+    if route_for(model_for('query')) != 'anthropic':
         try:
             captured = await _generate_queries_openrouter(prompt, stage_stats)
-            provider = 'openrouter'
+            provider = route_for(model_for('query'))
         except Exception as ex:
-            logger.warning(f'Stage 1a via OpenRouter failed, falling back to Anthropic: {ex}')
+            logger.warning(f'Stage 1a via {model_for("query")} failed, falling back to {ANTHROPIC_MODEL_NAME_MEDIUM}: {ex}')
 
     if not captured:
         # SDK isolation. These three default to "load whatever the interactive CLI would": the
@@ -1258,7 +1256,7 @@ async def generate_search_queries(stage_stats: dict | None = None) -> list[str]:
     if len(captured) > MAX_SEARCH_QUERIES:
         logger.info(f'Stage 1a: trimming {len(captured)} queries to the {MAX_SEARCH_QUERIES} cap: dropped {captured[MAX_SEARCH_QUERIES:]}')
         captured = captured[:MAX_SEARCH_QUERIES]
-    used_model = MODEL_NAME_QUERY if provider == 'openrouter' else ANTHROPIC_MODEL_NAME_MEDIUM
+    used_model = model_for('query') if provider else ANTHROPIC_MODEL_NAME_MEDIUM
     logger.info(
         f'Stage 1a: generated {len(captured)} search queries via {provider}/{used_model}:\n  {captured}'
     )
@@ -1353,7 +1351,8 @@ class ReferenceSummaryTooLongError(RuntimeError):
 async def _reference_summary_from(provider: str, prompt: str, stage_stats: dict | None) -> tuple[str, str]:
     """One provider's answer to `prompt` and the model that gave it. Raises whatever the provider raised."""
     if provider == 'openrouter':
-        reply = await chat_openrouter(prompt, timeout_seconds=LLM_MCP_CALL_TIMEOUT_SECONDS)
+        reply = await chat_openrouter(prompt, model=model_for('reference_summary'),
+                                      timeout_seconds=LLM_MCP_CALL_TIMEOUT_SECONDS)
         if stage_stats is not None:
             stage_stats['cost'] += reply.cost_usd
         logger.debug(f'Reference summary from OpenRouter: {reply.describe()}')
@@ -2346,8 +2345,7 @@ async def ensure_scraper_model_available() -> None:
 
 def scraper_model() -> str:
     '''This run's Stage 1b model: --scraper-model when given (config.SCRAPER_MODEL_OVERRIDE), else MODEL_NAME_SCRAPER.'''
-    import agentic_job_search.config as _config
-    return _config.SCRAPER_MODEL_OVERRIDE or MODEL_NAME_SCRAPER
+    return model_for('scraper')
 
 
 def scraper_query_instruction(query: str) -> str:
@@ -4191,7 +4189,8 @@ async def resolve_location_guesses(stage_stats: dict | None = None) -> list[tupl
     for country in pending:
         try:
             reply = await chat_openrouter(
-                _GUESS_PROMPT.format(live=live, not_live=not_live, country=country)
+                _GUESS_PROMPT.format(live=live, not_live=not_live, country=country),
+                model=model_for('location_guess'),
             )
             if stage_stats is not None:
                 stage_stats['cost'] = stage_stats.get('cost', 0.0) + reply.cost_usd
@@ -5234,7 +5233,7 @@ def record_rating_inputs(candidate: dict, evaluator_prompt: str, extract_text: s
                      'cut_from': str(tools_module.raw_posting_path(candidate))},
         user_message_chars=len(rating_user_message(extract_text)),
         rater={'models': list(dict.fromkeys(
-                   (config_module.RATING_MODEL_OVERRIDE or MODEL_NAME_RATING,
+                   (model_for('rating'),
                     *MODEL_NAME_RATING_FALLBACKS))),
                'temperature': RATING_TEMPERATURE, 'output_fields': RATING_OUTPUT_SCHEMA['required']},
     )
@@ -5330,7 +5329,7 @@ async def rate_job(evaluator_prompt: str, extract_text: str, stage_stats: dict) 
 
 def primary_rating_model() -> str:
     '''The model rate_job asks first: the run's --rating-model override, else MODEL_NAME_RATING.'''
-    return config_module.RATING_MODEL_OVERRIDE or MODEL_NAME_RATING
+    return model_for('rating')
 
 
 async def _save_job(candidate: dict, rating: int, summary: str, content: str) -> None:
@@ -5712,7 +5711,7 @@ async def _evaluate_candidates(
             # which browsed for itself and kept no text to check against, was removed 2026-10-19.
             page = await read_page_for_extract(candidate, playwright_mcp['url'], stage_stats['extraction'], browser)
             extract = None
-            if page is not None and route_for(MODEL_NAME_EXTRACTOR) == 'openrouter':
+            if page is not None and route_for(model_for('extractor')) != 'anthropic':
                 extract = await extract_job_page_openrouter(
                     candidate, page.model_text, stage_stats['extraction'], PAGE_EXTRACTOR_INSTRUCTIONS)
                 if extract is not None:
@@ -7138,6 +7137,20 @@ async def main() -> None:
         help='Render the end-of-run Job Audit PDF for this job instead of a randomly chosen rated one',
     )
     parser.add_argument(
+        '--local', metavar='TASKS', default='',
+        help='Run-scoped: put these model tasks on their local option (comma-separated task names, or all). '
+             'Each task has a remote and a local option; the side not chosen is never asked in its place. '
+             'See --print-models for the tasks.',
+    )
+    parser.add_argument(
+        '--remote', metavar='TASKS', default='',
+        help='Run-scoped: put these model tasks on their remote option (comma-separated task names, or all).',
+    )
+    parser.add_argument(
+        '--print-models', action='store_true',
+        help='Print the model each task would use with the other flags given, then exit (no run, no cost)',
+    )
+    parser.add_argument(
         '--no-job-audit', action='store_true',
         help='Skip the end-of-run Job Audit PDF (one rated job, every step that decided its rating)',
     )
@@ -7149,6 +7162,23 @@ async def main() -> None:
 
     if args.status:
         console.print(tools_module.describe_run_status())
+        return
+
+    # Choose Model Per Task: refused here, before the run lock, when a task is unknown or has no such side.
+    try:
+        switched_tasks = model_roles.set_sides(
+            local=model_roles.parse_task_list(args.local) if args.local else [],
+            remote=model_roles.parse_task_list(args.remote) if args.remote else [],
+            explicit_all=model_roles.ALL_TASKS not in (args.local, args.remote))
+    except ValueError as ex:
+        logger.error(f'--local/--remote rejected before the run: {ex}')
+        console.print(f'[red]--local/--remote: {ex}[/red]')
+        sys.exit(1)
+    if args.print_models:
+        import agentic_job_search.config as _config
+        _config.SCRAPER_MODEL_OVERRIDE = args.scraper_model or None
+        _config.RATING_MODEL_OVERRIDE = args.rating_model or None
+        console.print('\n'.join(model_roles.model_role_lines()), markup=False, soft_wrap=True)
         return
 
     # Before the run lock, the processed-job load, and any npx spawn: choosing to upgrade here
@@ -7240,6 +7270,15 @@ async def main() -> None:
         shadow_path = shadow.activate(args.shadow_model, datetime.now().strftime('%Y-%m-%d_%H%M%S'))
         logger.warning(f'Shadow mode active for this run: {args.shadow_model} answers every single-turn '
                        f'remote call too, both with a confidence line; pairs go to {shadow_path}')
+
+    for local_model in dict.fromkeys(model_roles.model_for(task) for task in switched_tasks
+                                     if model_roles.side_of(task) == model_roles.SIDE_LOCAL):
+        from agentic_job_search.triage import preflight_local_model
+        if problem := await preflight_local_model(local_model):
+            logger.error(f'--local {args.local}: {local_model} rejected before the run: {problem}')
+            console.print(f'[red]--local {args.local}: {local_model}: {problem}[/red]')
+            sys.exit(1)
+    model_roles.log_model_roles()
 
     if not interactive and not JOB_REQUIREMENTS_PATH.exists():
         console.print('[red]Error: JOB_REQUIREMENTS.md not found. Non-interactive mode requires it.[/red]')

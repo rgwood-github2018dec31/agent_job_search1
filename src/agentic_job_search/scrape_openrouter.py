@@ -38,7 +38,6 @@ from agentic_job_search.config import (
     LLM_MCP_CALL_TIMEOUT_SECONDS,
     LLM_OPENROUTER_MCP_URL,
     LOCAL_LLM_TEMPERATURE,
-    MODEL_NAME_SCRAPER,
     OPENROUTER_TOOL_DESCRIPTION_MAX_CHARS,
     SCRAPER_CACHED_PROMPT_SHARE,
     SCRAPER_COMPLETION_TOKENS_PER_PROMPT_TOKEN,
@@ -75,6 +74,7 @@ from agentic_job_search.config import (
     UI_BLOCK_SIGNATURES,
 )
 from agentic_job_search.endpoint_pin import http_status_of, is_rate_limited, price_text, provider_of
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.preferences import RUN_DIR
 from agentic_job_search.snapshot_prune import (
     drop_job_detail_pane,
@@ -255,7 +255,7 @@ def parse_chat_reply(raw: str, query: str) -> dict:
 # The route a local scraper model takes (models.route_for); the loop below serves it and 'openrouter'.
 LOCAL_ROUTE = 'ollama'
 # The provider a local reply names, as an OpenRouter reply names its endpoint's provider.
-LOCAL_PROVIDER = 'local'
+LOCAL_PROVIDER = _config.LLM_LOCAL_PROVIDER
 # Names that route 'ollama' but reach the mlx sidecar, which has no tool calling (tools_llm_local refuses).
 _SIDECAR_PREFIXES = ('mlx-lm-server:', 'mtplx:')
 
@@ -753,7 +753,7 @@ class ScrapeSession:
                  provider_pin: ProviderPin | None = None):
         self._browser = browser_call
         self.query = query
-        self.model = model or MODEL_NAME_SCRAPER
+        self.model = model or model_for('scraper')
         self.pin = provider_pin
         self.served_by: set[str] = set()
         self._harvest: list[dict] | None = None

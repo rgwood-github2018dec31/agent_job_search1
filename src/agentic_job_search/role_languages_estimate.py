@@ -23,13 +23,13 @@ from typing import Any
 
 from agentic_job_search import cache_io, evidence, job_trace
 from agentic_job_search.config import (
-    MODEL_NAME_ROLE_LANGUAGES_ESTIMATE,
     ROLE_LANGUAGES_ESTIMATE_ATTEMPTS,
     ROLE_LANGUAGES_ESTIMATE_TEMPERATURE,
     ROLE_LANGUAGES_ESTIMATE_TEXT_MAX_CHARS,
 )
 from agentic_job_search.job_reference import candidate_reference
 from agentic_job_search.location import language_shares
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.preferences import RUN_DIR
 from agentic_job_search.text_budget import truncate_reported_middle
 from agentic_job_search.triage import UnusableToolCallError, chat_openrouter_tool
@@ -151,7 +151,7 @@ async def _ask(prompt: str, grounding_text: str, stage_stats: dict) -> RoleLangu
         try:
             arguments, reply = await chat_openrouter_tool(
                 prompt, TOOL_NAME, TOOL_DESCRIPTION, SCHEMA, system=SYSTEM,
-                model=MODEL_NAME_ROLE_LANGUAGES_ESTIMATE, temperature=ROLE_LANGUAGES_ESTIMATE_TEMPERATURE)
+                model=model_for('role_languages_estimate'), temperature=ROLE_LANGUAGES_ESTIMATE_TEMPERATURE)
         except UnusableToolCallError as ex:   # already names the call, its metadata and its arguments
             stage_stats['cost'] = stage_stats.get('cost', 0.0) + ex.cost_usd
             failures.append(f'attempt {attempt}: unusable reply ({ex})')
@@ -167,7 +167,7 @@ async def _ask(prompt: str, grounding_text: str, stage_stats: dict) -> RoleLangu
             continue
         estimate.model = reply.model
         return estimate
-    raise RuntimeError(f'{MODEL_NAME_ROLE_LANGUAGES_ESTIMATE} {CALL_SITE}: every attempt failed: {failures}')
+    raise RuntimeError(f'{model_for("role_languages_estimate")} {CALL_SITE}: every attempt failed: {failures}')
 
 
 _cache: dict[str, Any] | None = None

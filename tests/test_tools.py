@@ -36,6 +36,7 @@ from agentic_job_search import (
     text_budget,
     triage,
 )
+from agentic_job_search import config as config_module
 from agentic_job_search import tools_generic as tools
 from agentic_job_search.config import PROJECT_DIR
 from claude_agent_sdk import ResultMessage, SdkMcpTool
@@ -53,8 +54,8 @@ from utils_tools_n_agents_common.models import (
 @pytest.fixture(autouse=True)
 def _openrouter_scraper_default(monkeypatch):
     '''These tests drive the OpenRouter loop; MODEL_NAME_SCRAPER is a local model since 2026-11-25.'''
-    monkeypatch.setattr(scrape_openrouter, 'MODEL_NAME_SCRAPER', OPENROUTER_MODEL_NAME_SCRAPER)
-    monkeypatch.setattr(agent, 'MODEL_NAME_SCRAPER', OPENROUTER_MODEL_NAME_SCRAPER)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_SCRAPER', OPENROUTER_MODEL_NAME_SCRAPER)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_SCRAPER', OPENROUTER_MODEL_NAME_SCRAPER)
 
 
 # ---------------------------------------------------------------------------
@@ -2146,7 +2147,7 @@ async def test_reference_summary_cache_over_the_limit_is_regenerated(tmp_path, m
 # ---------------------------------------------------------------------------
 
 async def test_rate_job_dispatches_to_openrouter(monkeypatch):
-    monkeypatch.setattr(agent, 'MODEL_NAME_RATING', OPENROUTER_MODEL_NAME_DEFAULT_INTELLIGENCE)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_RATING', OPENROUTER_MODEL_NAME_DEFAULT_INTELLIGENCE)
 
     async def fake_rate(system_prompt, user_prompt, model=''):
         return {'rating': 4, 'company': 'Acme', 'title': 'Engineer', 'reasoning': 'good', 'summary': 'acme_engineer'}, 0.002
@@ -2160,7 +2161,7 @@ async def test_rate_job_dispatches_to_openrouter(monkeypatch):
 
 
 async def test_rate_job_dispatches_to_ollama(monkeypatch):
-    monkeypatch.setattr(agent, 'MODEL_NAME_RATING', OLLAMA_MODEL_NAME_TRIAGE)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_RATING', OLLAMA_MODEL_NAME_TRIAGE)
 
     async def fake_rate(system_prompt, user_prompt, model=''):
         return {'rating': 3, 'company': 'Acme', 'title': 'Engineer', 'reasoning': 'ok', 'summary': 'acme_engineer'}
@@ -2174,7 +2175,7 @@ async def test_rate_job_dispatches_to_ollama(monkeypatch):
 
 
 async def test_rate_job_dispatches_to_anthropic_by_default(monkeypatch):
-    monkeypatch.setattr(agent, 'MODEL_NAME_RATING', ANTHROPIC_MODEL_NAME_MEDIUM)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_RATING', ANTHROPIC_MODEL_NAME_MEDIUM)
 
     async def fake_anthropic(evaluator_prompt, extract_text, stage_stats, model=''):
         return {'rating': 5, 'company': 'Acme', 'title': 'Engineer', 'reasoning': 'great', 'summary': 'acme_engineer'}
@@ -2586,7 +2587,7 @@ async def test_openrouter_loop_drops_an_endpoint_that_omits_every_optional_field
     (2026-10-26); pinned there, the 2026-10-25 run rated 12 of 12 jobs with no location. Asking
     that endpoint again does not help, so the pin moves on and the page is asked afresh.'''
     from agentic_job_search import endpoint_pin
-    model = extract_openrouter.MODEL_NAME_EXTRACTOR
+    model = config_module.MODEL_NAME_EXTRACTOR
     monkeypatch.setitem(endpoint_pin._pins, model, endpoint_pin.EndpointPin(model, [
         (1e-7, {'tag': 'inference-net/us', 'quantization': 'fp8'}),
         (2e-7, {'tag': 'morph/fp8', 'quantization': 'fp8'}),
@@ -2641,7 +2642,7 @@ async def test_openrouter_loop_returns_none_on_chat_error(monkeypatch):
 
 
 async def test_extractor_provider_dispatch_openrouter(monkeypatch):
-    monkeypatch.setattr(agent, 'MODEL_NAME_EXTRACTOR', OPENROUTER_MODEL_NAME_DEFAULT_AGENTIC)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_EXTRACTOR', OPENROUTER_MODEL_NAME_DEFAULT_AGENTIC)
     called = {'openrouter': 0, 'direct': 0}
     reads = []
     page = linkedin_page.JobPage(text='the page', source='dom')
@@ -2673,7 +2674,7 @@ async def test_extractor_provider_dispatch_openrouter(monkeypatch):
 async def test_a_non_openrouter_extractor_reads_the_page_in_code_too(monkeypatch):
     '''The Anthropic agentic extractor browsed for itself and kept no text to verify a field
     against; since 2026-10-19 every route reads the page in code and uses the direct extractor.'''
-    monkeypatch.setattr(agent, 'MODEL_NAME_EXTRACTOR', 'claude-haiku-5-5')
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_EXTRACTOR', 'claude-haiku-5-5')
     reads, directs = [], []
     page = linkedin_page.JobPage(text='the page', source='dom')
     _stub_read_page(monkeypatch, page=page, calls=reads)
@@ -3340,7 +3341,7 @@ def test_query_instructions_exclude_managerial_titles():
 
 
 async def test_generate_search_queries_uses_openrouter(tmp_path, monkeypatch):
-    monkeypatch.setattr(agent, 'MODEL_NAME_QUERY', OPENROUTER_MODEL_NAME_DEFAULT_INTELLIGENCE)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_QUERY', OPENROUTER_MODEL_NAME_DEFAULT_INTELLIGENCE)
     monkeypatch.setattr(agent, 'load_resume', lambda: 'resume text')
     monkeypatch.setattr(agent, 'JOB_REQUIREMENTS_PATH', tmp_path / 'missing.md')
     monkeypatch.setattr(tools, 'applied_jobs_summary', lambda: '- Staff AI Engineer — Acme (2026-07-01)')
@@ -3359,7 +3360,7 @@ async def test_generate_search_queries_uses_openrouter(tmp_path, monkeypatch):
 
 
 async def test_generate_search_queries_enforces_cap(tmp_path, monkeypatch):
-    monkeypatch.setattr(agent, 'MODEL_NAME_QUERY', OPENROUTER_MODEL_NAME_DEFAULT_INTELLIGENCE)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_QUERY', OPENROUTER_MODEL_NAME_DEFAULT_INTELLIGENCE)
     monkeypatch.setattr(agent, 'MAX_SEARCH_QUERIES', 3)
     monkeypatch.setattr(agent, 'load_resume', lambda: 'resume')
     monkeypatch.setattr(agent, 'JOB_REQUIREMENTS_PATH', tmp_path / 'missing.md')
@@ -3376,7 +3377,7 @@ async def test_generate_search_queries_enforces_cap(tmp_path, monkeypatch):
 
 
 async def test_generate_search_queries_falls_back_to_anthropic(tmp_path, monkeypatch):
-    monkeypatch.setattr(agent, 'MODEL_NAME_QUERY', OPENROUTER_MODEL_NAME_DEFAULT_INTELLIGENCE)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_QUERY', OPENROUTER_MODEL_NAME_DEFAULT_INTELLIGENCE)
     monkeypatch.setattr(agent, 'load_resume', lambda: 'resume')
     monkeypatch.setattr(agent, 'JOB_REQUIREMENTS_PATH', tmp_path / 'missing.md')
     monkeypatch.setattr(tools, 'applied_jobs_summary', lambda: '')
@@ -3805,7 +3806,7 @@ async def test_stage_1b_falls_back_to_anthropic_when_the_provider_runs_out_of_cr
     '''
     monkeypatch.setattr(tools, '_ui_alerts', [])
     monkeypatch.setattr(tools, '_scrape_per_query', {})
-    monkeypatch.setattr(agent, 'MODEL_NAME_SCRAPER', OPENROUTER_MODEL_NAME_SCRAPER)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_SCRAPER', OPENROUTER_MODEL_NAME_SCRAPER)
 
     # The failure must originate INSIDE run_scraper's per-query loop, which is where the real
     # 402 arrived and where it was swallowed. Raising at the session boundary instead would pass
@@ -3865,7 +3866,7 @@ async def test_stage_1b_reports_the_cause_through_an_exception_group(monkeypatch
     """
     monkeypatch.setattr(tools, '_ui_alerts', [])
     monkeypatch.setattr(tools, '_scrape_per_query', {})
-    monkeypatch.setattr(agent, 'MODEL_NAME_SCRAPER', OPENROUTER_MODEL_NAME_SCRAPER)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_SCRAPER', OPENROUTER_MODEL_NAME_SCRAPER)
 
     class _BoomGroup:
         async def __aenter__(self):
@@ -3891,7 +3892,7 @@ async def test_stage_1b_does_not_fall_back_when_the_provider_is_healthy(monkeypa
     '''The fallback is ~9x more expensive per search; it must not fire on a healthy run.'''
     monkeypatch.setattr(tools, '_ui_alerts', [])
     monkeypatch.setattr(tools, '_scrape_per_query', {})
-    monkeypatch.setattr(agent, 'MODEL_NAME_SCRAPER', OPENROUTER_MODEL_NAME_SCRAPER)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_SCRAPER', OPENROUTER_MODEL_NAME_SCRAPER)
 
     class _Ok:
         async def __aenter__(self):
@@ -4164,7 +4165,7 @@ def _stage_1b_with_a_provider_failure(monkeypatch, completed: dict) -> list[list
     monkeypatch.setattr(tools, '_ui_alerts', [])
     monkeypatch.setattr(tools, '_scrape_per_query', {})
     monkeypatch.setattr(tools, '_queries_searched', {})
-    monkeypatch.setattr(agent, 'MODEL_NAME_SCRAPER', OPENROUTER_MODEL_NAME_SCRAPER)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_SCRAPER', OPENROUTER_MODEL_NAME_SCRAPER)
 
     class _Session:
         async def __aenter__(self):
@@ -6638,7 +6639,7 @@ def _stage2_stubs(monkeypatch, extract: dict, rating: int = 5) -> tuple[list, li
     notifications: list[str] = []
     saved: list[dict] = []
 
-    monkeypatch.setattr(agent, 'MODEL_NAME_EXTRACTOR', OPENROUTER_MODEL_NAME_DEFAULT_AGENTIC)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_EXTRACTOR', OPENROUTER_MODEL_NAME_DEFAULT_AGENTIC)
 
     async def fake_extract(candidate, page_text, stats, system_prompt):
         return _quoting_itself(extract)
@@ -11187,7 +11188,7 @@ class _FakeBrowser:
 
 def _stage2_with_dying_browser(monkeypatch, browser, dies_on: list[str]):
     '''Stub extraction so each job id in ``dies_on`` kills the browser once, then fails normally.'''
-    monkeypatch.setattr(agent, 'MODEL_NAME_EXTRACTOR', OPENROUTER_MODEL_NAME_DEFAULT_AGENTIC)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_EXTRACTOR', OPENROUTER_MODEL_NAME_DEFAULT_AGENTIC)
     calls = []
 
     async def fake_read_page(candidate, url, stats):
@@ -12983,7 +12984,7 @@ GOOD_RATING_REPLY = _rating_arguments(4, 'from a fallback')
 
 def _rating_models(monkeypatch, replies: dict[str, str]) -> list[str]:
     '''Three rating models on OpenRouter, each calling submit_rating with its entry in `replies`.'''
-    monkeypatch.setattr(agent, 'MODEL_NAME_RATING', 'vendor/first')
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_RATING', 'vendor/first')
     monkeypatch.setattr(agent, 'MODEL_NAME_RATING_FALLBACKS', ('vendor/second', 'vendor/third'))
     monkeypatch.setattr(agent, 'route_for', lambda model: 'openrouter')
     return _rating_server(monkeypatch, replies)
@@ -13071,7 +13072,7 @@ async def test_stage_2_rating_line_and_funnel_name_the_fallback_model(monkeypatc
     with caplog.at_level(logging.INFO, logger='agentic_job_search.agent'):
         await _run_stage2(_make_candidate(job_id='222', company='Acme'), funnel)
     assert funnel.get('rating_fallback') == 1
-    assert any(f'4/5 via other/model (fallback: {agent.MODEL_NAME_RATING} failed)' in m
+    assert any(f'4/5 via other/model (fallback: {config_module.MODEL_NAME_RATING} failed)' in m
                for m in _stage2_messages(caplog))
 
 
@@ -13092,7 +13093,7 @@ async def test_stage_2_names_the_rating_override_as_the_failed_primary(monkeypat
 
     async def fallback_rate(evaluator_prompt, extract_text, stats):
         return {'rating': 4, 'reasoning': 'ok', 'summary': 'ok', 'title': 'Engineer', 'company': 'Acme',
-                'pros': [], 'warnings': [], 'rated_by': agent.MODEL_NAME_RATING,
+                'pros': [], 'warnings': [], 'rated_by': config_module.MODEL_NAME_RATING,
                 'primary_rater_error': 'TruncatedResponseError: cut at 512'}
     monkeypatch.setattr(agent, 'rate_job', fallback_rate)
     funnel: dict = {}

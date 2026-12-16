@@ -12,7 +12,9 @@ import json
 import logging
 import time
 
+from utils_tools_n_agents_common.local_llm_context import context_window_tokens
 from utils_tools_n_agents_common.mcp_client import call_mcp_tool
+from utils_tools_n_agents_common.models import route_for
 
 from agentic_job_search import job_trace
 from agentic_job_search.config import (
@@ -20,16 +22,24 @@ from agentic_job_search.config import (
     EXTRACT_RESUBMIT_UNGROUNDED,
     EXTRACT_TEMPERATURE,
     EXTRACTOR_OPENROUTER_MAX_ITERATIONS,
+    LLM_LOCAL_MCP_URL,
+    LLM_LOCAL_PURPOSE_EXTRACT,
+    LLM_LOCAL_SERVICE_NAME,
+    LLM_MCP_CALL_TIMEOUT_SECONDS,
     LLM_MCP_SINGLE_TURN_TIMEOUT_SECONDS,
     LLM_OPENROUTER_MCP_URL,
+    LOCAL_LLM_NUM_CTX_MINIMUM,
+    LOCAL_LLM_TEMPERATURE,
+    LOCAL_LLM_UNCAPPED_ANSWER_TOKENS,
     LOG_TITLE_MAX_CHARS,
-    MODEL_NAME_EXTRACTOR,
     SALARY_FIELD_DESCRIPTION,
     STATED_WORKING_LANGUAGE_FIELD_DESCRIPTION,
 )
 from agentic_job_search.endpoint_pin import endpoint_failed, routing_for
 from agentic_job_search.evidence import CITATION_INSTRUCTION, QUOTE_SUFFIX, quotes_from, ungrounded_fields, with_quotes
 from agentic_job_search.job_reference import candidate_reference
+from agentic_job_search.model_roles import model_for
+from agentic_job_search.scrape_openrouter import local_reply_as_chat_reply, ollama_messages
 from agentic_job_search.text_budget import quote_for_error, snippet
 
 logger = logging.getLogger(__name__)
@@ -172,6 +182,32 @@ def extract_from_args(args: dict) -> dict:
     }
 
 
+async def _chat_turn(model: str, messages: list[dict], routing: dict, iteration: int) -> str:
+    '''One turn of the extract conversation, as the JSON text of an OpenRouter-shaped chat reply.
+
+    A local `model` (Choose Model Per Task) answers on tools_llm_local with the same tool, free; its reply is
+    put in OpenRouter's shape (scrape_openrouter.local_reply_as_chat_reply), so the loop reads both alike.'''
+    if route_for(model) != 'ollama':
+        return await call_mcp_tool(
+            LLM_OPENROUTER_MCP_URL, 'chat',
+            {'messages': messages, 'model': model, 'tools': OPENROUTER_EXTRACT_TOOLS, **routing,
+             **({'temperature': EXTRACT_TEMPERATURE} if EXTRACT_TEMPERATURE is not None else {})},
+            timeout_seconds=LLM_MCP_SINGLE_TURN_TIMEOUT_SECONDS,
+        )
+    prompt_chars = len(json.dumps(messages, ensure_ascii=False)) + _TOOLS_CHARS
+    raw = await call_mcp_tool(LLM_LOCAL_MCP_URL, 'chat', {
+        'messages': ollama_messages(messages), 'model': model, 'tools': OPENROUTER_EXTRACT_TOOLS,
+        'num_ctx': context_window_tokens(prompt_chars, LOCAL_LLM_UNCAPPED_ANSWER_TOKENS,
+                                         minimum_tokens=LOCAL_LLM_NUM_CTX_MINIMUM),
+        'temperature': LOCAL_LLM_TEMPERATURE if EXTRACT_TEMPERATURE is None else EXTRACT_TEMPERATURE,
+        'service_name': LLM_LOCAL_SERVICE_NAME, 'purpose_slug': LLM_LOCAL_PURPOSE_EXTRACT,
+    }, timeout_seconds=LLM_MCP_CALL_TIMEOUT_SECONDS)
+    reply = local_reply_as_chat_reply(raw, model, 'job extract', f'call_extract_{iteration}_')
+    for notice in reply.pop('notices', None) or ():
+        logger.warning(f'Extract (local {model}, iteration {iteration + 1}): {notice}')
+    return json.dumps(reply)
+
+
 async def extract_job_page_openrouter(
     candidate: dict, page_text: str, stage_stats: dict, system_prompt: str
 ) -> dict | None:
@@ -190,6 +226,7 @@ async def extract_job_page_openrouter(
             f'Extract this job posting:\n\n--- PAGE TEXT ---\n{page_text}\n--- END PAGE TEXT ---'
         )},
     ]
+    model = model_for('extractor')
     total_cost = 0.0
     started = time.monotonic()
     retried = False   # a failed chat is asked once more when the pin moved (endpoint_failed)
@@ -197,39 +234,34 @@ async def extract_job_page_openrouter(
     for iteration in range(EXTRACTOR_OPENROUTER_MAX_ITERATIONS):
         # A timeout or transport failure raises rather than returning ok=false. Until 2026-10-18 it
         # escaped to the Stage 2 error handler, skipping the Haiku fallback and dropping the job.
-        routing = routing_for(MODEL_NAME_EXTRACTOR)
+        routing = routing_for(model)
         call_started = time.monotonic()
         try:
-            raw = await call_mcp_tool(
-                LLM_OPENROUTER_MCP_URL, 'chat',
-                {'messages': messages, 'model': MODEL_NAME_EXTRACTOR, 'tools': OPENROUTER_EXTRACT_TOOLS, **routing,
-                 **({'temperature': EXTRACT_TEMPERATURE} if EXTRACT_TEMPERATURE is not None else {})},
-                timeout_seconds=LLM_MCP_SINGLE_TURN_TIMEOUT_SECONDS,
-            )
+            raw = await _chat_turn(model, messages, routing, iteration)
         except Exception as ex:
-            job_trace.record('llm_call', transport='openrouter', call_site='extract_job_page_openrouter',
-                             model=MODEL_NAME_EXTRACTOR, routing=routing, iteration=iteration + 1, tools_chars=_TOOLS_CHARS,
+            job_trace.record('llm_call', transport=route_for(model), call_site='extract_job_page_openrouter',
+                             model=model, routing=routing, iteration=iteration + 1, tools_chars=_TOOLS_CHARS,
                              messages=list(messages), error=f'{type(ex).__name__}: {ex}',
                              seconds=round(time.monotonic() - call_started, 2))
             logger.warning(
                 f"Extract/openrouter: {candidate_reference(candidate)} {candidate['company']} — {candidate['title']}: "
-                f"chat with {MODEL_NAME_EXTRACTOR} failed (iteration {iteration + 1}): {type(ex).__name__}: {ex}"
+                f"chat with {model} failed (iteration {iteration + 1}): {type(ex).__name__}: {ex}"
             )
-            if endpoint_failed(MODEL_NAME_EXTRACTOR, routing, ex) and not retried:
+            if endpoint_failed(model, routing, ex) and not retried:
                 retried = True
                 continue
             return kept
         # The whole exchange, raw: the tool spec is fixed (OPENROUTER_EXTRACT_TOOLS), so the
         # messages and the server's reply are everything that varied.
-        job_trace.record('llm_call', transport='openrouter', call_site='extract_job_page_openrouter',
-                         model=MODEL_NAME_EXTRACTOR, routing=routing, iteration=iteration + 1, tools_chars=_TOOLS_CHARS,
+        job_trace.record('llm_call', transport=route_for(model), call_site='extract_job_page_openrouter',
+                         model=model, routing=routing, iteration=iteration + 1, tools_chars=_TOOLS_CHARS,
                          messages=list(messages), raw_reply=raw, seconds=round(time.monotonic() - call_started, 2))
         try:
             data = json.loads(raw)
         except json.JSONDecodeError as ex:
             logger.warning(
                 f"Extract/openrouter: {candidate_reference(candidate)} {candidate['company']} — {candidate['title']}: "
-                f"chat with {MODEL_NAME_EXTRACTOR} (iteration {iteration + 1}) returned invalid JSON ({ex}): "
+                f"chat with {model} (iteration {iteration + 1}) returned invalid JSON ({ex}): "
                 f"{quote_for_error(raw, 'OpenRouter extract reply')}"
             )
             return kept
@@ -238,7 +270,7 @@ async def extract_job_page_openrouter(
                 f"Extract/openrouter: {candidate_reference(candidate)} {candidate['company']} — {candidate['title']}: "
                 f"chat failed (iteration {iteration + 1}): {quote_for_error(raw, 'OpenRouter extract error reply')}"
             )
-            if endpoint_failed(MODEL_NAME_EXTRACTOR, routing, str(data.get('error') or raw)) and not retried:
+            if endpoint_failed(model, routing, str(data.get('error') or raw)) and not retried:
                 retried = True
                 continue
             return kept
@@ -299,7 +331,7 @@ async def extract_job_page_openrouter(
                     f"Extract/openrouter: {candidate_reference(candidate)} {candidate['company']} — {candidate['title']}: "
                     f'{defect} (iteration {iteration + 1}, routing {routing}); dropping the endpoint and asking again'
                 )
-                endpoint_failed(MODEL_NAME_EXTRACTOR, routing, defect)
+                endpoint_failed(model, routing, defect)
                 endpoint_defect = True
                 break
             ungrounded = (ungrounded_fields(args, EXTRACT_CITED_FIELDS, page_text)

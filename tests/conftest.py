@@ -22,6 +22,7 @@ from agentic_job_search import (
     linkedin_signed_out,
     location,
     location_review,
+    model_roles,
     organization_search,
     posting_age,
     role_languages_estimate,
@@ -232,6 +233,14 @@ def _no_duplicate_listings_carried_over(monkeypatch):
     '''Collapse Duplicate Listings is per run: a listing queued in one test is not a twin in the next.'''
     monkeypatch.setattr(tools, '_queued_listing_keys', {})
     monkeypatch.setattr(tools, '_duplicate_listings', {})
+
+
+@pytest.fixture(autouse=True)
+def _every_model_task_on_its_default_side():
+    '''Choose Model Per Task is run-scoped state: a side one test switches is back to its default for the next.'''
+    model_roles.reset_sides()
+    yield
+    model_roles.reset_sides()
 
 
 @pytest.fixture(autouse=True)

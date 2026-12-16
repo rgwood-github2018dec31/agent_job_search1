@@ -64,13 +64,13 @@ import agentic_job_search.preferences as preferences
 from agentic_job_search import cache_io, evidence, fx
 from agentic_job_search.config import (
     LLM_LOCAL_PURPOSE_SALARY,
-    MODEL_NAME_SALARY,
     MODEL_NAME_SALARY_LOCAL_FALLBACK,
     SALARY_CONTEXT_MAX_CHARS,
     SALARY_MILLION_MULTIPLIER,
     SALARY_THOUSAND_MULTIPLIER,
     THOUSANDS_GROUP_DIGITS,
 )
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.preferences import RUN_DIR
 from agentic_job_search.text_budget import truncate_reported
 from agentic_job_search.triage import chat_openrouter, extract_json_object, generate_local
@@ -671,31 +671,34 @@ def salary_local_fallback_model() -> str:
 
 
 async def _ask_model(prompt: str, text: str, stage_stats: dict | None) -> tuple[dict[str, Any], str, str]:
-    '''(the reading, who answered, model) from the remote model, else the local fallback.
+    '''(the reading, who answered, model) from model_for('salary'), else the local fallback (none when the
+    run put salary on that local model already).
 
     Raises when both fail, carrying both errors.
     '''
     local_model = salary_local_fallback_model()
     try:
-        reply = await chat_openrouter(prompt, model=MODEL_NAME_SALARY)
+        reply = await chat_openrouter(prompt, model=model_for('salary'))
         if stage_stats is not None:
             stage_stats['cost'] = stage_stats.get('cost', 0.0) + reply.cost_usd
         result = reply.parse(lambda raw: _coerce(raw, text), f'salary classification of {text!r}')
         return result, reply.provider or 'openrouter', reply.model
     except Exception as remote_ex:
         remote_error = unwrap_exception(remote_ex)
-        logger.warning(f'Salary classification of {text!r} on {MODEL_NAME_SALARY} failed ({remote_error}); '
+        if local_model == model_for('salary'):   # the run put salary on the local model: no other to ask
+            raise RuntimeError(f'Salary classification of {text!r} on {local_model} failed: {remote_error}') from remote_ex
+        logger.warning(f'Salary classification of {text!r} on {model_for("salary")} failed ({remote_error}); '
                        f'asking the local fallback {local_model}')
     try:
         content = await generate_local(prompt, model=local_model,
                                        purpose_slug=LLM_LOCAL_PURPOSE_SALARY)
     except Exception as local_ex:
-        raise RuntimeError(f'remote {MODEL_NAME_SALARY}: {remote_error}; local {local_model}: '
+        raise RuntimeError(f'remote {model_for("salary")}: {remote_error}; local {local_model}: '
                            f'{unwrap_exception(local_ex)}') from local_ex
     try:
         return _coerce(extract_json_object(content), text), 'ollama', local_model
     except (ValueError, KeyError, TypeError) as ex:
-        raise ValueError(f'remote {MODEL_NAME_SALARY}: {remote_error}; local {local_model} '
+        raise ValueError(f'remote {model_for("salary")}: {remote_error}; local {local_model} '
                          f'reply unusable ({type(ex).__name__}: {ex}): {content!r}') from ex
 
 

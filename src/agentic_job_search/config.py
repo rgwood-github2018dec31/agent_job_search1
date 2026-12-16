@@ -99,6 +99,8 @@ LLM_OPENROUTER_MCP_URL = 'http://127.0.0.1:8006/mcp'
 # is how "what keeps loading granite?" gets answered — Ollama's own log only says 127.0.0.1).
 # service_name names THIS program; each purpose slug names why one call is made.
 LLM_LOCAL_SERVICE_NAME = PROJECT_DIR.name.replace('_', '-')  # tools_llm_local wants lowercase kebab
+# The provider name a local call reports where a remote one names its OpenRouter provider.
+LLM_LOCAL_PROVIDER = 'local'
 LLM_LOCAL_PURPOSE_TRIAGE = 'job-triage'
 LLM_LOCAL_PURPOSE_RATING = 'job-rating'
 LLM_LOCAL_PURPOSE_REFERENCE_SUMMARY = 'reference-summary'
@@ -107,6 +109,7 @@ LLM_LOCAL_PURPOSE_PDF_OCR = 'pdf-ocr'
 LLM_LOCAL_PURPOSE_PDF_CATEGORIZE = 'pdf-categorize'
 LLM_LOCAL_PURPOSE_SCRAPER = 'linkedin-scraper'
 LLM_LOCAL_PURPOSE_SALARY = 'salary-parse'
+LLM_LOCAL_PURPOSE_EXTRACT = 'job-extract'
 # Context window (num_ctx, which tools_llm_local's generate and chat require since 2026-11-26) of every
 # generate_local call: the smallest one asked for. Ollama reserves memory for the whole window at load and
 # reloads a model asked for another window, so triage, rating, shadow and the scripts ask for this one window,
@@ -561,6 +564,23 @@ SCRAPER_REMOTE_MODEL = MODEL_NAME_SCRAPER_REMOTE_DEEPSEEK4_1_FLASH
 # Pinned to the local model itself, not MODEL_NAME_SCRAPER, so a remote scraper never makes the fallback
 # equal to MODEL_NAME_SALARY.
 MODEL_NAME_SALARY_LOCAL_FALLBACK = MODEL_NAME_SCRAPER_LOCAL_QWEN4
+# Choose Model Per Task (the user, 2026-12-16): every task has a remote option and a local option, and
+# --local / --remote pick one per task for a run (model_roles.py). The local option of every text task is
+# the run's one local model (the user's rule, 2026-12-11); the remote option is the task's own constant.
+MODEL_NAME_LOCAL_OPTION = MODEL_NAME_SCRAPER_LOCAL_QWEN4
+MODEL_NAME_REMOTE_OPTION = MODEL_NAME_SINGLE_TURN
+# Tasks that used to ride chat_openrouter's default model, named so each can be switched on its own.
+MODEL_NAME_LOCATION_CLASSIFY = MODEL_NAME_SINGLE_TURN   # location.py: geography of a location string
+MODEL_NAME_LOCATION_GUESS = MODEL_NAME_SINGLE_TURN      # agent.py: would the user live in a country not listed
+MODEL_NAME_REFERENCE_SUMMARY = MODEL_NAME_SINGLE_TURN   # agent.py: the ideal-role profile, first in its chain
+# How the startup log (Log Models In Use) describes a local model: runtime, parameters and quantization.
+# A tag not listed here is logged as such, never guessed.
+LOCAL_MODEL_DESCRIPTIONS = {
+    'qwen4:35b-a3b-nvfp4': 'Ollama, 35B total / 3B active MoE, nvfp4',
+    'qwen3.6:35b-mlx': 'Ollama MLX, 35B total / 3B active MoE, nvfp4',
+    'qwen3.5:9b-q8_0': 'Ollama, 9B, q8_0, vision',
+    'granite4.1:3b': 'Ollama, 3B',
+}
 # Run-scoped override for MODEL_NAME_SCRAPER (CLI --scraper-model, scripts/compare_scraper_models.py).
 # None keeps MODEL_NAME_SCRAPER. A local Ollama tag runs the same function-calling loop through
 # tools_llm_local instead of OpenRouter (2026-11-24, to compare local models on Stage 1b, the

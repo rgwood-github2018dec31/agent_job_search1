@@ -55,8 +55,8 @@ from agentic_job_search.config import (
     APPLIED_RELATIVE_RESPELLING_MIN_CHARS,
     APPLIED_WEB_SEARCH_PAGE_CANDIDATES,
     COMPANY_IDENTITY_LOOKUP_CONCURRENCY,
-    MODEL_NAME_RELATED_ORGANIZATIONS,
 )
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.preferences import RUN_DIR
 from agentic_job_search.triage import chat_openrouter_tool
 
@@ -630,7 +630,7 @@ async def _add_web_search_relatives(builder: _RecordBuilder, stage_stats: dict) 
         arguments, reply = await chat_openrouter_tool(
             _RELATED_PROMPT.format(name=key, domains=f' ({", ".join(domains)})' if domains else '', results=source),
             _RELATED_TOOL, 'Submit the related organizations the results name', _RELATED_PARAMETERS,
-            model=MODEL_NAME_RELATED_ORGANIZATIONS)
+            model=model_for('related_organizations'))
     except Exception as ex:
         cost = getattr(ex, 'cost_usd', 0.0)
         stage_stats['cost'] = stage_stats.get('cost', 0.0) + cost

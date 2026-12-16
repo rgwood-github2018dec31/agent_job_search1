@@ -12,6 +12,7 @@ from datetime import date
 
 import pytest
 from agentic_job_search import agent
+from agentic_job_search import config as config_module
 from agentic_job_search import scrape_openrouter as so
 from agentic_job_search import tools_generic as tools
 from agentic_job_search.config import (
@@ -124,7 +125,7 @@ def test_scraper_model_problem(model, ok):
 async def test_a_local_scraper_model_runs_the_loop_not_the_anthropic_scraper(monkeypatch):
     monkeypatch.setattr(tools, '_ui_alerts', [])
     monkeypatch.setattr(tools, '_scrape_per_query', {})
-    monkeypatch.setattr(agent, 'MODEL_NAME_SCRAPER', LOCAL_MODEL)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_SCRAPER', LOCAL_MODEL)
 
     class _Ok:
         async def __aenter__(self):
@@ -166,7 +167,7 @@ async def test_a_local_scraper_model_runs_the_loop_not_the_anthropic_scraper(mon
 
 async def test_without_fallback_a_failure_is_raised_not_replaced(monkeypatch):
     monkeypatch.setattr(tools, '_ui_alerts', [])
-    monkeypatch.setattr(agent, 'MODEL_NAME_SCRAPER', LOCAL_MODEL)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_SCRAPER', LOCAL_MODEL)
 
     class _Boom:
         async def __aenter__(self):
@@ -187,7 +188,7 @@ async def test_without_fallback_a_failure_is_raised_not_replaced(monkeypatch):
 def test_scraper_model_override_is_run_scoped(monkeypatch):
     import agentic_job_search.config as config
     monkeypatch.setattr(config, 'SCRAPER_MODEL_OVERRIDE', None)
-    assert agent.scraper_model() == agent.MODEL_NAME_SCRAPER
+    assert agent.scraper_model() == config_module.MODEL_NAME_SCRAPER
     monkeypatch.setattr(config, 'SCRAPER_MODEL_OVERRIDE', LOCAL_MODEL)
     assert agent.scraper_model() == LOCAL_MODEL
 
@@ -484,7 +485,7 @@ def test_every_fallback_model_differs_from_its_primary():
 async def test_an_unavailable_local_scraper_hands_the_run_to_openrouter(monkeypatch):
     import agentic_job_search.config as config
     monkeypatch.setattr(config, 'SCRAPER_MODEL_OVERRIDE', None)
-    monkeypatch.setattr(agent, 'MODEL_NAME_SCRAPER', LOCAL_MODEL)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_SCRAPER', LOCAL_MODEL)
     monkeypatch.setattr(tools, '_ui_alerts', [])
 
     async def not_installed(model):
@@ -499,7 +500,7 @@ async def test_an_unavailable_local_scraper_hands_the_run_to_openrouter(monkeypa
 async def test_an_available_local_scraper_is_kept(monkeypatch):
     import agentic_job_search.config as config
     monkeypatch.setattr(config, 'SCRAPER_MODEL_OVERRIDE', None)
-    monkeypatch.setattr(agent, 'MODEL_NAME_SCRAPER', LOCAL_MODEL)
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_SCRAPER', LOCAL_MODEL)
 
     async def ok(model):
         return None

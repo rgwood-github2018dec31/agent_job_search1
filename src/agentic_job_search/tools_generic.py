@@ -40,9 +40,6 @@ from agentic_job_search.config import (
     BLACKLIST_CONTEXT_DESCRIPTION_MAX_CHARS,
     EVAL_ERROR_MAX_RELEASES,
     JOB_MAX_AGE_DAYS,
-    MODEL_NAME_APPLIED_JOB_METADATA,
-    MODEL_NAME_COMPANY_MATCH,
-    MODEL_NAME_PDF_CATEGORIZE,
     ORGANIZATION_CONFIDENCE_MAX,
     PDF_PROMPT_MAX_CHARS,
     PROJECT_DIR,
@@ -65,6 +62,7 @@ from agentic_job_search.config import (
     is_mid_rated,
 )
 from agentic_job_search.job_reference import candidate_reference, job_reference
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.text_budget import pages_to_prompt, snippet, truncate_reported
 from agentic_job_search.triage import chat_openrouter, chat_openrouter_tool
 
@@ -333,7 +331,7 @@ _APPLIED_METADATA_TOOL_DESCRIPTION = 'Submit the organization, title, agency sig
 async def _applied_metadata_openrouter(prompt: str) -> dict:
     '''The metadata fields from MODEL_NAME_APPLIED_JOB_METADATA as a forced function call. Raises on any failure.'''
     arguments, _reply = await chat_openrouter_tool(prompt, _APPLIED_METADATA_TOOL_NAME, _APPLIED_METADATA_TOOL_DESCRIPTION,
-                                                   _APPLIED_METADATA_SCHEMA, model=MODEL_NAME_APPLIED_JOB_METADATA)
+                                                   _APPLIED_METADATA_SCHEMA, model=model_for('applied_job_metadata'))
     return arguments
 
 
@@ -382,11 +380,11 @@ async def _extract_applied_job_metadata(text: str, filename: str) -> dict:
         + evidence.CITATION_INSTRUCTION
     )
     structured: dict | None = None
-    if route_for(MODEL_NAME_APPLIED_JOB_METADATA) == 'openrouter':
+    if route_for(model_for('applied_job_metadata')) != 'anthropic':
         try:
             structured = await _applied_metadata_openrouter(prompt)
         except Exception as ex:
-            logger.warning(f'Applied-job metadata via {MODEL_NAME_APPLIED_JOB_METADATA} failed for {filename}, '
+            logger.warning(f'Applied-job metadata via {model_for("applied_job_metadata")} failed for {filename}, '
                            f'falling back to {ANTHROPIC_MODEL_NAME_LOW}: {unwrap_exception(ex)}')
     if structured is None:
         structured = await _applied_metadata_anthropic(prompt, filename)
@@ -469,7 +467,7 @@ def _blacklist_confirm_prompt(company: str, entry_name: str, reason: str, contex
 
 async def _blacklist_confirms_openrouter(prompt: str) -> dict:
     '''Confirm a blacklist name hit via the OpenRouter MCP server. Raises on any failure.'''
-    reply = await chat_openrouter(prompt, model=MODEL_NAME_COMPANY_MATCH)
+    reply = await chat_openrouter(prompt, model=model_for('company_match'))
     return reply.parse(lambda raw: _require_fields(raw, same_organization=bool), 'blacklist confirmation')
 
 
@@ -510,7 +508,7 @@ async def company_blacklist_reason(company: str, context: str = '', description:
     prompt = _blacklist_confirm_prompt(candidate, entry_name, reason, context)
     structured: dict | None = None
 
-    if route_for(MODEL_NAME_COMPANY_MATCH) == 'openrouter':
+    if route_for(model_for('company_match')) != 'anthropic':
         try:
             structured = await _blacklist_confirms_openrouter(prompt)
         except Exception as ex:
@@ -869,7 +867,7 @@ def _repost_match_prompt(new_posting: dict, priors: list[dict]) -> str:
 
 async def _repost_match_openrouter(prompt: str, stage_stats: dict | None) -> dict:
     '''Judge a repost via the OpenRouter MCP server. Raises on any failure.'''
-    reply = await chat_openrouter(prompt, model=MODEL_NAME_COMPANY_MATCH)
+    reply = await chat_openrouter(prompt, model=model_for('company_match'))
     if stage_stats is not None:
         stage_stats['cost'] += reply.cost_usd
     return reply.parse(lambda raw: _require_fields(raw, same_as_job_id=str), 'repost check')
@@ -925,7 +923,7 @@ async def recruiter_repost_of(
     structured: dict | None = None
 
     try:
-        if route_for(MODEL_NAME_COMPANY_MATCH) == 'openrouter':
+        if route_for(model_for('company_match')) != 'anthropic':
             try:
                 structured = await _repost_match_openrouter(prompt, stage_stats)
             except Exception as ex:
@@ -1042,7 +1040,7 @@ _PDF_CATEGORY_TOOL_DESCRIPTION = 'Submit the category of this PDF and one passag
 async def _categorize_openrouter(prompt: str) -> dict:
     '''The category answer from MODEL_NAME_PDF_CATEGORIZE as a forced function call. Raises on any failure.'''
     arguments, _reply = await chat_openrouter_tool(prompt, _PDF_CATEGORY_TOOL_NAME, _PDF_CATEGORY_TOOL_DESCRIPTION,
-                                                   _PDF_CATEGORY_SCHEMA, model=MODEL_NAME_PDF_CATEGORIZE)
+                                                   _PDF_CATEGORY_SCHEMA, model=model_for('pdf_categorize'))
     return arguments
 
 
@@ -1079,11 +1077,11 @@ async def _categorize_pdf_text(text: str, filename: str) -> str | None:
     _categorize_scanned_pdf (local OCR) instead.'''
     prompt = f'Filename: {filename}\n\nContent:\n{text}'
     structured: dict | None = None
-    if route_for(MODEL_NAME_PDF_CATEGORIZE) == 'openrouter':
+    if route_for(model_for('pdf_categorize')) != 'anthropic':
         try:
             structured = await _categorize_openrouter(prompt)
         except Exception as ex:
-            logger.warning(f'PDF categorization via {MODEL_NAME_PDF_CATEGORIZE} failed for {filename}, '
+            logger.warning(f'PDF categorization via {model_for("pdf_categorize")} failed for {filename}, '
                            f'falling back to {ANTHROPIC_MODEL_NAME_LOW}: {unwrap_exception(ex)}')
     if structured is None:
         structured = await _categorize_anthropic(prompt, filename)

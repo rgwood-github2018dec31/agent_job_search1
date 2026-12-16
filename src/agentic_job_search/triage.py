@@ -21,11 +21,12 @@ from typing import Any, TypeVar
 import jsonschema
 from utils_tools_n_agents_common.local_llm_context import context_window_tokens
 from utils_tools_n_agents_common.mcp_client import call_mcp_tool, unwrap_exception
-from utils_tools_n_agents_common.models import OLLAMA_MODEL_NAME_TRIAGE
+from utils_tools_n_agents_common.models import OLLAMA_MODEL_NAME_TRIAGE, route_for
 
 from agentic_job_search import job_trace, shadow
 from agentic_job_search.config import (
     LLM_LOCAL_MCP_URL,
+    LLM_LOCAL_PROVIDER,
     LLM_LOCAL_PURPOSE_RATING,
     LLM_LOCAL_PURPOSE_TRIAGE,
     LLM_LOCAL_SERVICE_NAME,
@@ -240,6 +241,8 @@ async def chat_openrouter(
     '''One completion via the OpenRouter MCP server, recorded in the current Job Trace in full:
     prompt, reply or error, who served it, tokens, cost and latency (see _chat_openrouter).'''
     call_site = job_trace.caller_name()
+    if route_for(model) == 'ollama':
+        return await _chat_local_as_reply(prompt, system, model, max_tokens, temperature, call_site)
     # In shadow mode the remote answer comes with the model's own confidence, recorded beside the
     # local model's; the line is cut off again below, so no caller ever sees it. Asked only then
     # (2026-11-12): it changed every production prompt to collect data nothing in a run reads.
@@ -286,6 +289,10 @@ async def chat_openrouter_tool(
     arguments as a JSON object in text.
     '''
     call_site = job_trace.caller_name()
+    if route_for(model) == 'ollama':
+        reply = await _chat_local_as_reply(local_tool_request(prompt, tool_name), system, model, max_tokens,
+                                           temperature, call_site, output_format=parameters, tool_name=tool_name)
+        return reply.tool_arguments(tool_name, parameters), reply
     shadowing = shadow.active()
     if shadowing:
         parameters = shadow.with_confidence_property(parameters)
@@ -322,6 +329,41 @@ async def chat_openrouter_tool(
                            'cost_usd': reply.cost_usd, 'seconds': seconds, 'tool': tool_name})
     job_trace.record('llm_call', **trace, **served, reply=answer, confidence=confidence)
     return arguments, reply
+
+
+def local_tool_request(prompt: str, tool_name: str) -> str:
+    '''A forced function call's prompt as a local model gets it: the arguments asked as a JSON object in text.
+    The schema itself goes as Ollama's `format`, which constrains decoding to it.'''
+    return f'{prompt}\n\nInstead of calling {tool_name}, reply with ONLY a JSON object holding its arguments.'
+
+
+def local_purpose_slug(call_site: str) -> str:
+    '''The purpose_slug tools_llm_local logs for a single-turn call: its call site in kebab case.'''
+    return call_site.strip('_').replace('_', '-') or 'single-turn'
+
+
+async def _chat_local_as_reply(
+    prompt: str, system: str, model: str, max_tokens: int | None, temperature: float | None, call_site: str,
+    output_format: dict | None = None, tool_name: str = '',
+) -> ChatReply:
+    '''One single-turn call on a local model (Choose Model Per Task), as a ChatReply: free, served by
+    LLM_LOCAL_PROVIDER. A forced function call (`tool_name`) is answered as JSON constrained to its schema and
+    returned as that one call, so ChatReply.tool_arguments checks it exactly as it checks a remote one.
+    Recorded in the Job Trace like a remote call; raises whatever the local call raised.'''
+    started = time.monotonic()
+    trace = {'transport': 'ollama', 'call_site': call_site, 'model': model, 'system': system, 'prompt': prompt,
+             **({'tool': tool_name} if tool_name else {})}
+    try:
+        content = await _generate_local(prompt, system, model, max_tokens, purpose_slug=local_purpose_slug(call_site),
+                                        output_format=output_format, temperature=temperature)
+    except Exception as ex:
+        job_trace.record('llm_call', **trace, error=unwrap_exception(ex), seconds=round(time.monotonic() - started, 2))
+        raise
+    job_trace.record('llm_call', **trace, reply=content, seconds=round(time.monotonic() - started, 2))
+    tool_calls = [{'id': 'call_local_0', 'type': 'function',
+                   'function': {'name': tool_name, 'arguments': content}}] if tool_name else []
+    return ChatReply(content='' if tool_name else content, cost_usd=0.0, requested_model=model, model=model,
+                     provider=LLM_LOCAL_PROVIDER, served_quantization='', finish_reason='stop', tool_calls=tool_calls)
 
 
 async def _chat_openrouter(

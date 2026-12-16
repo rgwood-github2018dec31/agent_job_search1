@@ -28,7 +28,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from agentic_job_search import job_trace
-from agentic_job_search.config import EVIDENCE_MIN_QUOTE_CHARS, MODEL_NAME_EVIDENCE
+from agentic_job_search.config import EVIDENCE_MIN_QUOTE_CHARS
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.triage import chat_openrouter
 
 logger = logging.getLogger(__name__)
@@ -185,7 +186,7 @@ async def _find_missing_cited_passages(call_site: str, subject: str, claims: lis
         [{'id': str(i), 'field': c.field, 'value': c.value, 'cited': c.quote} for i, c in enumerate(claims)],
         ensure_ascii=False, indent=1, default=str,
     )
-    reply = await chat_openrouter(_FIND_PASSAGES_PROMPT.format(claims=listed, source=source), model=MODEL_NAME_EVIDENCE)
+    reply = await chat_openrouter(_FIND_PASSAGES_PROMPT.format(claims=listed, source=source), model=model_for('evidence'))
     if stage_stats is not None:
         stage_stats['cost'] = stage_stats.get('cost', 0.0) + reply.cost_usd
 

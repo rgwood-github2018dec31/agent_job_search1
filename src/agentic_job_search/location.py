@@ -39,6 +39,7 @@ from typing import Any
 from utils_tools_n_agents_common.mcp_client import unwrap_exception
 
 from agentic_job_search import cache_io, evidence
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.preferences import RUN_DIR
 from agentic_job_search.triage import chat_openrouter
 
@@ -461,7 +462,8 @@ async def classify_location(text: str) -> dict[str, Any]:
         return entry
 
     try:
-        reply = await chat_openrouter(_PROMPT.format(text=text, regions=', '.join(LOCATION_REGIONS)))
+        reply = await chat_openrouter(_PROMPT.format(text=text, regions=', '.join(LOCATION_REGIONS)),
+                                      model=model_for('location_classify'))
         result = reply.parse(_coerce, f'location classification of {text!r}')
     except Exception as ex:
         # Fail open: nothing the user wrote down matched this location, so an outage must not

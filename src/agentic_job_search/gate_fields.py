@@ -24,10 +24,11 @@ import logging
 from dataclasses import asdict, dataclass, field
 
 from agentic_job_search import evidence, job_trace
-from agentic_job_search.config import GATE_FIELDS_ATTEMPTS, GATE_FIELDS_TEMPERATURE, MODEL_NAME_GATE_FIELDS
+from agentic_job_search.config import GATE_FIELDS_ATTEMPTS, GATE_FIELDS_TEMPERATURE
 from agentic_job_search.job_reference import candidate_reference
 from agentic_job_search.linkedin_page import JobPage
 from agentic_job_search.location import classify_location, is_eu_member
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.triage import UnusableToolCallError, chat_openrouter_tool, extract_json_object
 
 logger = logging.getLogger(__name__)
@@ -188,7 +189,7 @@ async def ask_field(field_name: str, page_text: str, facts: str, stage_stats: di
         try:
             arguments, reply = await chat_openrouter_tool(
                 tool_question(page_text, facts, field_name), TOOL_NAME, TOOL_DESCRIPTION, output_schema(field_name),
-                system=SYSTEM, model=MODEL_NAME_GATE_FIELDS, temperature=GATE_FIELDS_TEMPERATURE)
+                system=SYSTEM, model=model_for('gate_fields'), temperature=GATE_FIELDS_TEMPERATURE)
         except UnusableToolCallError as ex:   # already names the call, its metadata and its arguments
             stage_stats['cost'] = stage_stats.get('cost', 0.0) + ex.cost_usd
             failures.append(f'attempt {attempt}: unusable reply ({ex})')
@@ -206,7 +207,7 @@ async def ask_field(field_name: str, page_text: str, facts: str, stage_stats: di
         if attempt > 1:
             logger.warning(f'Ask Gate Fields: {field_name} answered on attempt {attempt} after {failures}')
         return answer
-    raise RuntimeError(f'{MODEL_NAME_GATE_FIELDS} {field_name}: every attempt failed: {failures}')
+    raise RuntimeError(f'{model_for("gate_fields")} {field_name}: every attempt failed: {failures}')
 
 
 def ground(answer: Answer, page_text: str) -> None:

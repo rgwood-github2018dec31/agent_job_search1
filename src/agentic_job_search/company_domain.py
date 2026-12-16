@@ -44,7 +44,8 @@ import tldextract
 from utils_tools_n_agents_common.mcp_client import unwrap_exception
 
 from agentic_job_search import cache_io
-from agentic_job_search.config import MODEL_NAME_COMPANY_IDENTITY, NON_COMPANY_DOMAINS
+from agentic_job_search.config import NON_COMPANY_DOMAINS
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.preferences import RUN_DIR
 from agentic_job_search.triage import chat_openrouter
 
@@ -301,7 +302,7 @@ async def identity_for_name(name: str, stage_stats: dict | None = None) -> Compa
     '''The cached identity for `name`, asking the model once when there is none. Raises on failure.'''
     if cached := cached_identity_for_name(name):
         return cached
-    reply = await chat_openrouter(_PROMPT.format(name=name), model=MODEL_NAME_COMPANY_IDENTITY)
+    reply = await chat_openrouter(_PROMPT.format(name=name), model=model_for('company_identity'))
     answer = reply.parse(_coerce, f'company identity for {name!r}')
     if stage_stats is not None:
         stage_stats['cost'] = stage_stats.get('cost', 0.0) + reply.cost_usd

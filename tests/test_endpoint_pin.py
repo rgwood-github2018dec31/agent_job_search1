@@ -218,7 +218,7 @@ async def test_an_unpinned_model_sends_no_provider(monkeypatch):
 
 async def test_extract_loop_serves_on_the_pin(monkeypatch):
     await _pin_from(monkeypatch, RANKED_2026_10_18)
-    monkeypatch.setattr(extract_openrouter, 'MODEL_NAME_EXTRACTOR', 'm/1')
+    monkeypatch.setattr('agentic_job_search.config.MODEL_NAME_EXTRACTOR', 'm/1')
     sent = []
 
     async def capture(url, tool_name, args, timeout_seconds=None):

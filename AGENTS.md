@@ -144,6 +144,8 @@ python main.py -n --job-and-company-pages-via signed-out-http-get  # Stage 2 rea
 python main.py -n --job-and-company-pages-via signed-in-browser  # Stage 2 reads job pages through the account
 python main.py -n --shadow-model mlx-lm-server:<org>/<repo>  # Data collection: a local model answers every single-turn remote call too, and the remote model gives its confidence (run_dir/shadow_calls/)
 python main.py -n --scraper-model deepseek/deepseek-v4.1-flash-1214  # Stage 1b on another model this run (default MODEL_NAME_SCRAPER: local qwen3.6:35b-mlx; failed queries re-run on SCRAPER_REMOTE_MODEL)
+python main.py -n --local rating,extractor  # Run-scoped: these model tasks on their local option (--remote likewise; `all` for every task)
+python main.py --print-models --local all  # The model each task would use with these flags, then exit (no run, no cost)
 python main.py -n --scraper-snapshot-prune off  # Show Stage 1b the whole snapshot this run (default SCRAPER_SNAPSHOT_PRUNE_LEVEL: cards)
 uv run python scripts/compare_scraper_models.py  # Same Stage 1b queries with several scraper models (drives the account; no records); run_dir/replays/scraper-compare-*/report.md
 uv run python scripts/compare_scraper_models_offline.py  # One Stage 1b turn per local model on saved pages, no LinkedIn; run it before a live comparison
@@ -171,6 +173,7 @@ src/agentic_job_search/
   agent.py                        # Orchestration, prompts, pipeline stages
   tools_generic.py                # Tool implementations and MCP server factories
   triage.py                       # Local triage and non-Anthropic rating calls (MCP client lives in utils_tools_n_agents_common)
+  model_roles.py                  # Choose Model Per Task (remote/local option per task, --local/--remote) and Log Models In Use
   endpoint_pin.py                 # Per-run OpenRouter endpoint choice for MODEL_NAME_SINGLE_TURN (asks the tool server's rank_providers)
   scrape_openrouter.py            # Stage 1b: OpenRouter function-calling scraper loop (default path)
   snapshot_prune.py               # Stage 1b: drops the job detail pane, then prunes the snapshot to SCRAPER_SNAPSHOT_PRUNE_LEVEL (chrome/cards/no_cards), then notes a pending chip selection
@@ -248,6 +251,7 @@ tests/
   test_job_path.py                # Job Path overlay, exits, aggregate (no reportlab)
   test_job_reference.py           # Job Reference format; scan for old `job <id>` forms; quoted identity and Exa wait lines
   test_scraper_local.py           # Local scraper route: conversation translation, context guard, dispatch, no-record replay
+  test_model_roles.py             # Choose Model Per Task: options, switches, startup log; local route of the chat helpers
   test_snapshot_prune_levels.py   # Prune Search Snapshot: what each level keeps, and that no card ref survives
 docs/
   architecture.md                 # Applied-job corpus, model routing, pipeline stages, tools, dedup

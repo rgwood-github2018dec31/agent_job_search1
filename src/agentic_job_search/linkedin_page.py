@@ -64,13 +64,13 @@ from agentic_job_search.config import (
     LINKEDIN_REMOVE_SECTION_PHRASES,
     LINKEDIN_REMOVE_TAGS,
     LINKEDIN_WORKPLACE_BADGES,
-    MODEL_NAME_PAGE_SECTIONS,
     PAGE_SECTION_SAMPLE_MAX_CHARS,
     PAGE_SECTION_SIGNATURE_MAX_WORDS,
     POSTING_AGE_HEADER_MAX_CHARS,
     UI_BLOCK_SIGNATURES,
 )
 from agentic_job_search.job_reference import candidate_reference
+from agentic_job_search.model_roles import model_for
 from agentic_job_search.salary import mentions_pay
 from agentic_job_search.scrape_openrouter import parse_evaluate_result
 from agentic_job_search.text_budget import normalize_whitespace, snippet, truncate_reported, truncate_reported_middle
@@ -700,7 +700,7 @@ async def decide_unknown_blocks(soup: BeautifulSoup, candidate: dict, stage_stat
             norm(by_signature[sig][0].get_text(' ')), PAGE_SECTION_SAMPLE_MAX_CHARS,
             f'unknown page section {sig!r} shown to the classifier')) for sig in unseen]
         try:
-            reply = await chat_openrouter(_classify_prompt(candidate, samples), model=MODEL_NAME_PAGE_SECTIONS)
+            reply = await chat_openrouter(_classify_prompt(candidate, samples), model=model_for('page_sections'))
             if stage_stats is not None:
                 stage_stats['cost'] += reply.cost_usd
 
@@ -734,7 +734,7 @@ async def decide_unknown_blocks(soup: BeautifulSoup, candidate: dict, stage_stat
                     decision = 'keep'
             decisions[sig] = {
                 'decision': decision, 'reason': str(verdict.get('reason') or ''),
-                'decided_by': MODEL_NAME_PAGE_SECTIONS, 'decided': date.today().isoformat(),
+                'decided_by': model_for('page_sections'), 'decided': date.today().isoformat(),
                 'first_seen_job': str(candidate.get('job_id') or ''),
                 'sample': snippet(norm(by_signature[sig][0].get_text(' ')), PAGE_SECTION_SAMPLE_MAX_CHARS),
             }
