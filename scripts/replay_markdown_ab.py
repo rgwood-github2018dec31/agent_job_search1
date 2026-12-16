@@ -60,6 +60,7 @@ from agentic_job_search.agent import (
 )
 from agentic_job_search.config import EXTRACT_RESUBMIT_UNGROUNDED, RATING_NOTIFICATION_THRESHOLD
 from agentic_job_search.extract_openrouter import extract_job_page_openrouter
+from agentic_job_search.job_reference import job_reference
 from agentic_job_search.linkedin_page import JobPage, header_card
 from replay_evidence import RAW_POSTINGS_DIR, REPLAY_CORPUS_DIR, RUN_DIR, candidate_for, inputs_from_html, load_capture
 
@@ -206,7 +207,7 @@ def rater_report(pages: list[dict], repeat: int) -> list[str]:
                   and scores(p, 'text')[0] != scores(p, 'markdown')[0]]
     lines += ['', f'### Pages where each form agrees with itself and not with the other ({len(consistent)})', '']
     for p in consistent:
-        lines.append(f"- job {p['job_id']} {p['company']}: text {scores(p, 'text')[0]} → Markdown "
+        lines.append(f"- {job_reference(None, p['job_id'])} {p['company']}: text {scores(p, 'text')[0]} → Markdown "
                      f"{scores(p, 'markdown')[0]} ({p['path']})")
         for form in FORMS:
             reasoning = p['rating']['ratings'][form][0]['reasoning']

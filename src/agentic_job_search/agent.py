@@ -187,6 +187,12 @@ from agentic_job_search.extract_openrouter import (
 )
 from agentic_job_search.gate_fields import ask_gate_fields
 from agentic_job_search.job_page_prefetch import JobPagePrefetcher
+from agentic_job_search.job_reference import (
+    JOB_REFERENCE_DEFAULT_SITE,
+    candidate_reference,
+    job_reference,
+    site_job_references,
+)
 from agentic_job_search.linkedin_exa import (
     SOURCE_EXA,
     ExaPageNotReadyError,
@@ -222,10 +228,12 @@ from agentic_job_search.location import classify_location, is_eu_member, locatio
 from agentic_job_search.posting_age import ask_posting_age
 from agentic_job_search.role_languages_estimate import estimate_role_languages
 from agentic_job_search.salary import (
+    CURRENCY_SOURCE_CONVERTED,
     CURRENCY_SOURCE_LLM,
     CURRENCY_SOURCE_LOCATION,
     SALARY_KIND_ABSENT,
     bounds_cover_the_text,
+    range_currencies,
     resolve_salary,
     salary_digits_are_in_the_source,
     salary_facts_of,
@@ -415,10 +423,10 @@ def add_to_notification_outbox(text: str, job_ids: str, kind: str) -> None:
         entries.append({'text': text, 'job_ids': job_ids, 'kind': kind, 'queued_on': date.today().isoformat()})
         _save_notification_outbox(entries)
     except Exception as ex:
-        logger.error(f'Notification outbox: could not keep the {kind} for job(s) {job_ids}, so it is lost '
+        logger.error(f'Notification outbox: could not keep the {kind} for {job_ids}, so it is lost '
                      f'({type(ex).__name__}: {ex}); its text: {text!r}')
         return
-    logger.warning(f'Notification outbox: kept the {kind} for job(s) {job_ids} for the next run')
+    logger.warning(f'Notification outbox: kept the {kind} for {job_ids} for the next run')
 
 
 async def resend_notification_outbox() -> None:
@@ -443,14 +451,14 @@ async def resend_notification_outbox() -> None:
         age_days = (date.today() - queued_on).days
         job_ids = entry.get('job_ids', '?')
         if age_days > NOTIFICATION_OUTBOX_MAX_AGE_DAYS:
-            logger.error(f'Notification outbox: dropped the {entry.get("kind")} for job(s) {job_ids}, unsent for '
+            logger.error(f'Notification outbox: dropped the {entry.get("kind")} for {job_ids}, unsent for '
                          f'{age_days} days (NOTIFICATION_OUTBOX_MAX_AGE_DAYS); its text: {entry["text"]!r}')
             continue
         # The message's own header stays first (the '<project>: <icon> <description>' pattern).
         header, _, body = entry['text'].partition('\n')
         text = f'{header}\n⏳ Delayed from {queued_on.isoformat()} (Telegram send failed then)\n{body}'
         if await _send_pipeline_notification(text):
-            logger.info(f'Notification outbox: sent the delayed {entry.get("kind")} for job(s) {job_ids}')
+            logger.info(f'Notification outbox: sent the delayed {entry.get("kind")} for {job_ids}')
         else:
             kept.append(entry)
     try:
@@ -2859,7 +2867,7 @@ async def read_page(candidate: dict, playwright_mcp_url: str, stage_stats: dict)
         job_trace.record('page_read', url=candidate.get('url'), error=unwrap_exception(ex))
         logger.warning(
             f"Reading the page failed for {candidate['company']} — {candidate['title']} "
-            f"(job {candidate.get('job_id')}, {candidate.get('url')}): {unwrap_exception(ex)}"
+            f"({candidate_reference(candidate)}, {candidate.get('url')}): {unwrap_exception(ex)}"
         )
         return None
 
@@ -2921,7 +2929,8 @@ async def identify_poster(
     identity = await company_domain.record_linkedin_identity(
         slug, about.name, about.website, about.parent_name, about.parent_slug, stage_stats,
         affiliated=about.affiliated, page_url=about.page_url, source=about.source)
-    logger.info(f"Company identity: {candidate['company']} is {identity.describe()} (LinkedIn {slug})")
+    logger.info(f'Company identity: LinkedIn {slug} {identity.describe_quoted()}')
+    logger.debug(f"Company identity: {candidate['company']} is {identity.describe()} (LinkedIn {slug})")
     return identity
 
 
@@ -3005,7 +3014,7 @@ async def read_page_for_extract(
             return page
         if browser is not None and await browser.confirm_dead():
             return None
-        logger.info(f"Reading the page of job {candidate.get('job_id')} again (read {attempt} of "
+        logger.info(f'Reading the page of {candidate_reference(candidate)} again (read {attempt} of '
                     f'{STAGE2_PAGE_READS} failed)')
     return None
 
@@ -3055,12 +3064,12 @@ async def extract_job_page_direct(
                      model=ANTHROPIC_MODEL_NAME_LOW, prompt=prompt, structured_output=structured,
                      cost_note=cost_note.strip(', '))
     if structured is None:
-        logger.warning(f"Extract fallback: job {candidate['job_id']} {candidate['company']} — "
+        logger.warning(f"Extract fallback: {candidate_reference(candidate)} {candidate['company']} — "
                        f"{candidate['title']}: no structured output{cost_note}")
         return None
     extract = attach_page(candidate, extract_from_args(structured), page)
     logger.info(
-        f"Extract fallback: job {candidate['job_id']} {candidate['company']} — {candidate['title']}: "
+        f"Extract fallback: {candidate_reference(candidate)} {candidate['company']} — {candidate['title']}: "
         f"{len(page.model_text)} page chars ({page.source}) read{cost_note}"
     )
     return extract
@@ -3079,7 +3088,7 @@ def attach_page(candidate: dict, extract: dict, page: JobPage) -> dict:
     description = job_description(page.text)
     if not description:
         logger.warning(
-            f"Job {candidate['job_id']} {candidate['company']}: no {LINKEDIN_JOB_DESCRIPTION_HEADING!r} line in "
+            f"{candidate_reference(candidate)} {candidate['company']}: no {LINKEDIN_JOB_DESCRIPTION_HEADING!r} line in "
             f'the {page.source} page text ({len(page.text)} chars), so the whole page is read as its description')
         description = page.text
     description_markdown = job_description(page.markdown) if page.markdown else ''
@@ -3540,7 +3549,7 @@ async def read_header_fields(candidate: dict, extract: dict, stage_stats: dict) 
         # The page is a copy older than the search (Exa's; 2026-11-12): its age and its open/closed
         # state are as of that copy. The card's age was read live, this run.
         extract['page_copy_lag_days'] = lag
-        logger.warning(f"Job {candidate.get('job_id')} {candidate.get('company')}: the page read says posted "
+        logger.warning(f"{candidate_reference(candidate)} {candidate.get('company')}: the page read says posted "
                        f"{page_posted!r} but the search card said {candidate.get('date_posted')!r}, so the page "
                        f'is a copy about {lag} days old; the posting age is taken from the card')
         job_trace.record('page_copy_stale', page_posted=page_posted, card_posted=candidate.get('date_posted'),
@@ -3574,7 +3583,7 @@ async def verify_extract(candidate: dict, extract: dict, stage_stats: dict, use_
     not find (EXTRACT_RESUBMIT_UNGROUNDED): a miss is then rejected rather than looked for again.
     """
     page_text = extract.get('page_text') or ''
-    subject = f"job {candidate.get('job_id')} {candidate.get('company')}"
+    subject = f"{candidate_reference(candidate)} {candidate.get('company')}"
     source_label = str(tools_module.raw_posting_path(candidate))
     statuses = await read_header_fields(candidate, extract, stage_stats)
     quotes = extract.get('quotes') or {}
@@ -3795,7 +3804,7 @@ async def apply_hard_rules(candidate: dict, extract: dict) -> str | None:
         posted = parse_posting_date(extract['date_posted'] or candidate['date_posted'])
     except ValueError as ex:
         logger.warning(
-            f"{candidate['company']} — {candidate['title']} (job {candidate.get('job_id')}): {ex} "
+            f"{candidate['company']} — {candidate['title']} ({candidate_reference(candidate)}): {ex} "
             f"— treating its age as unknown, so the stale-posting rule does not apply"
         )
         posted = None
@@ -5031,7 +5040,7 @@ def format_posted_line(candidate: dict, extract: dict) -> str:
         posted = parse_posting_date(raw)
     except ValueError as ex:
         logger.warning(
-            f"{candidate.get('company')} — {candidate.get('title')} (job {candidate.get('job_id')}): "
+            f"{candidate.get('company')} — {candidate.get('title')} ({candidate_reference(candidate)}): "
             f'{type(ex).__name__}: {ex} — showing the posting date as extracted in the notification'
         )
         return f'🗓 Posted: {snippet(raw, NOTIFICATION_POSTED_MAX_CHARS)}'
@@ -5082,7 +5091,7 @@ async def verified_rating_items(candidate: dict, kind: str, items: object, extra
     """
     if items is not None and not isinstance(items, list):
         logger.warning(
-            f"Rating: job {candidate.get('job_id')} {candidate.get('company')}: the rater's {kind} is a "
+            f"Rating: {candidate_reference(candidate)} {candidate.get('company')}: the rater's {kind} is a "
             f"{type(items).__name__}, not a list, so none of it is shown; as returned: {items!r}"
         )
     pairs = _cited_items(items)
@@ -5090,7 +5099,7 @@ async def verified_rating_items(candidate: dict, kind: str, items: object, extra
         return []
     claims = [Claim(f'{kind}:{i}', text, quote) for i, (text, quote) in enumerate(pairs)]
     verdicts = await evidence.verify_claims(
-        f'rating_{kind}', f"job {candidate.get('job_id')} {candidate.get('company')}", claims,
+        f'rating_{kind}', f"{candidate_reference(candidate)} {candidate.get('company')}", claims,
         extract_text, 'the extract text shown to the rater', stage_stats)
     return [text for i, (text, _quote) in enumerate(pairs) if verdicts[f'{kind}:{i}'].accepted]
 
@@ -5103,7 +5112,7 @@ async def triage_is_grounded(candidate: dict, triage_result: dict, extract_text:
     '''
     claim = Claim('score', triage_result['score'], triage_result.get('quote') or '')
     verdicts = await evidence.verify_claims(
-        'triage', f"job {candidate.get('job_id')} {candidate.get('company')}", [claim], extract_text,
+        'triage', f"{candidate_reference(candidate)} {candidate.get('company')}", [claim], extract_text,
         'the extract text shown to triage', stage_stats)
     return verdicts['score'].accepted
 def _notification_header(candidate: dict, extract: dict, rating: int) -> str:
@@ -5216,7 +5225,7 @@ def record_rating_inputs(candidate: dict, evaluator_prompt: str, extract_text: s
         posting_path.parent.mkdir(parents=True, exist_ok=True)
         posting_path.write_text(extract_text, encoding='utf-8')
     except Exception as ex:
-        logger.warning(f"Rating inputs for job {candidate.get('job_id')} not all saved ({RATING_INPUTS_DIR}, "
+        logger.warning(f'Rating inputs for {candidate_reference(candidate)} not all saved ({RATING_INPUTS_DIR}, '
                        f'{posting_path}): {type(ex).__name__}: {ex}')
         saved = {'error': f'{type(ex).__name__}: {ex}'}
     job_trace.record(
@@ -5380,44 +5389,89 @@ async def resolve_extract_fields(extract: dict, salary_stats: dict) -> tuple[str
     return raw_residency_scope, geography
 
 
-EXTRACT_SIGNAL_FIELDS = (
-    'date_posted', 'location', 'closed', 'language_requirement', 'posting_language',
-    'likely_spoken_languages', 'stated_working_language', 'relocation',
-)
-EXTRACT_SIGNAL_FIELDS_AFTER_RESIDENCY = ('education_requirement',)
+def quoted_passages(quotes: object) -> str:
+    '''Passages a value stands on, each in double quotes as written, joined by ` + `; '' for none.'''
+    if isinstance(quotes, str):
+        quotes = [quotes]
+    return ' + '.join(f'"{quote}"' for quote in (quotes or []) if str(quote).strip())
 
 
-def format_extract_signal(extract: dict, raw_residency_scope: str) -> str:
-    """The extract-signal fields for the run log, as `name=value` pairs.
+def quote_then_value(quotes: object, *steps: str) -> str:
+    '''`"<quote>" -> <step> -> <step>`: the document's words, then what code mapped them to (2026-12-16).'''
+    return ' -> '.join(part for part in (quoted_passages(quotes), *steps) if part)
 
-    A field that is empty, False or [] is left out, so absent means empty: on 2026-10-08 the line
-    averaged 600 chars per job, most of it `''`. `residency_scope` shows `raw->derived` only when
-    the two differ, and the salary reading only when the posting states a salary or the reading
-    is anything but absent.
+
+def format_spoken_languages(languages: object) -> str:
+    '''`dutch 0.7, english 0.3` from {'dutch': 0.7, 'english': 0.3}.'''
+    if not isinstance(languages, dict):
+        return str(languages or '')
+    return ', '.join(f'{name} {share:g}' for name, share in languages.items())
+
+
+def format_extract_signal_lines(candidate: dict, extract: dict, raw_residency_scope: str, geography: dict,
+                                geography_is_new: bool = False) -> list[str]:
+    """The run log's lines for one job's extract (NFR Observability), each short where it can be.
+
+    The signal line keeps the facts that are not places, `|`-separated, empty ones left out (on
+    2026-10-08 the one-line form averaged 600 chars per job, most of it `''`). Each location field
+    and the salary get a line of their own that quotes the posting's words, then shows what they
+    mapped to (the user's rule, 2026-12-16): `"<quote>" -> <value>`. A location field with no value
+    and no quote is left out, as is a salary the posting does not state.
     """
-    parts = [f'{name}={extract.get(name)!r}' for name in EXTRACT_SIGNAL_FIELDS if extract.get(name)]
-    if extract.get('listed_location_mismatch'):
-        parts.append(f"listed_location={extract.get('listed_location')!r} (country mismatch)")
-    derived_residency_scope = str(extract.get('residency_scope') or '')
-    if raw_residency_scope != derived_residency_scope:
-        parts.append(f'residency_scope={raw_residency_scope!r}->{derived_residency_scope!r}')
-    elif derived_residency_scope:
-        parts.append(f'residency_scope={derived_residency_scope!r}')
-    parts += [f'{name}={extract.get(name)!r}' for name in EXTRACT_SIGNAL_FIELDS_AFTER_RESIDENCY
-              if extract.get(name)]
+    reference = candidate_reference(candidate)
+    quotes = extract.get('quotes') or {}
+    gate_quotes = extract.get('gate_quotes') or {}
+    facts = [str(extract.get('date_posted') or '')]
+    if extract.get('closed'):
+        facts.append('closed')
+    facts.append(str(extract.get('posting_language') or ''))
+    facts.append(format_spoken_languages(extract.get('likely_spoken_languages')))
+    if extract.get('language_requirement'):
+        facts.append(f"requires {extract['language_requirement']}")
+    if extract.get('stated_working_language'):
+        facts.append(f"works in {extract['stated_working_language']}")
+    if extract.get('education_requirement'):
+        facts.append(f"education {extract['education_requirement']}")
     if derive_agency_posting(extract):
-        parts.append('is_agency=True')
+        facts.append('agency')
     if extract.get('end_client'):
-        parts.append(f"end_client={extract.get('end_client')!r}")
-    facts = extract['salary_facts']
-    if extract.get('salary') or facts['kind'] != SALARY_KIND_ABSENT:
-        parts.append(
-            f"salary={extract.get('salary')!r}->kind={facts['kind']} currency={facts['currency']!r} "
-            f"period={facts['period']!r} salary_source={facts['source']}"
-            + (f" currency_source={facts.get('currency_source')}" if facts.get('currency_source') else '')
-            + (f" ranges={len(facts.get('ranges') or [])}" if len(facts.get('ranges') or []) > 1 else '')
-        )
-    return ' '.join(parts) or '(every field empty)'
+        facts.append(f"end client {extract['end_client']}")
+    lines = [f"Extract signal: {reference}: {' | '.join(f for f in facts if f) or '(every field empty)'}"]
+
+    location_text = str(extract.get('location') or '')
+    if location_text or quotes.get('location'):
+        places = ', '.join([*(geography.get('countries') or []), *(geography.get('regions') or [])]) or '?'
+        if geography_is_new:
+            places += ' (newly classified)'
+        line = f'Location: {reference}: ' + quote_then_value(quotes.get('location'), f'"{location_text}"', places)
+        if extract.get('listed_location_mismatch'):
+            line += f"; listed as \"{extract.get('listed_location')}\" (country mismatch)"
+        lines.append(line)
+    relocation = str(extract.get('relocation') or '')
+    relocation_quotes = gate_quotes.get('relocation') or quotes.get('relocation')
+    if relocation or relocation_quotes:
+        lines.append(f'Relocation: {reference}: ' + quote_then_value(relocation_quotes, relocation or '(none)'))
+    derived_residency_scope = str(extract.get('residency_scope') or '')
+    residency_quotes = gate_quotes.get('residency_scope') or quotes.get('residency_scope')
+    if derived_residency_scope or raw_residency_scope or residency_quotes:
+        steps = [raw_residency_scope or '(none)']
+        if derived_residency_scope != raw_residency_scope:
+            steps.append(derived_residency_scope or '(none)')
+        lines.append(f'Residency scope: {reference}: ' + quote_then_value(residency_quotes, *steps))
+
+    salary_facts = extract['salary_facts']
+    if extract.get('salary') or salary_facts['kind'] != SALARY_KIND_ABSENT:
+        sources = [str(salary_facts['source'])]
+        if salary_facts.get('currency_source') == CURRENCY_SOURCE_CONVERTED:
+            sources.append(f"converted from {', '.join(range_currencies(salary_facts))}")
+        elif salary_facts.get('currency_source'):
+            sources.append(f"currency {salary_facts['currency_source']}")
+        if len(salary_facts.get('ranges') or []) > 1:
+            sources.append(f"{len(salary_facts['ranges'])} ranges")
+        mapped = (f"{salary_facts['kind']} {salary_facts['currency'] or '?'}/{salary_facts['period'] or '?'} "
+                  f"({', '.join(sources)})")
+        lines.append(f'Salary: {reference}: ' + quote_then_value(extract.get('salary'), mapped))
+    return lines
 
 
 def _hard_rule_category(reason: str) -> str:
@@ -5483,12 +5537,12 @@ class NotificationQueue:
             return
         failed = []
         for group in groups:
-            job_ids = ', '.join(str(p.candidate['job_id']) for p in group.postings)
+            job_ids = site_job_references((p.candidate.get('site'), p.candidate['job_id']) for p in group.postings)
             kind = 'follow-up' if group.prior is not None else 'notification'
             text = format_grouped_notification(group)
             sent = await _send_pipeline_notification(text)
             if sent:
-                logger.info(f'Sent the {kind} for job(s) {job_ids}')
+                logger.info(f'Sent the {kind} for {job_ids}')
             else:
                 failed.append(job_ids)
                 add_to_notification_outbox(text, job_ids, kind)
@@ -5498,7 +5552,7 @@ class NotificationQueue:
                                                        'job_ids': job_ids})
         logger.info(
             f'Stage 2 notifications: {len(groups) - len(failed)} of {len(groups)} message(s) sent'
-            + (f"; FAILED for job(s) {'; '.join(failed)}" if failed else '')
+            + (f"; FAILED for {'; '.join(failed)}" if failed else '')
         )
 
 
@@ -5694,7 +5748,7 @@ async def _evaluate_candidates(
                     candidate['site'], candidate['job_id'], 'extract_failed',
                     summary=f'page extraction failed; {retry_note}'
                 )
-                logger.warning(f"Extract failed (both paths): job {candidate['job_id']} "
+                logger.warning(f"Extract failed (both paths): {candidate_reference(candidate)} "
                                f"{candidate['company']} — {candidate['title']}; {retry_note}")
                 continue
             bump('extract_ok')
@@ -5706,18 +5760,11 @@ async def _evaluate_candidates(
             raw_residency_scope, geography = await resolve_extract_fields(extract, stage_stats['salary'])
             await resolve_role_languages(candidate, extract, page, stage_stats['extraction'])
             extract_text = format_extract_text(candidate, extract)
-            # A location classified just now (not from the cache) is shown here rather than on a
-            # line of its own; salary.py's classified line is likewise DEBUG, since `->kind=` and
-            # `salary_source=` below already say what it decided.
-            geo_note = ''
-            if location.classified_by_model(extract.get('location', '')):
-                geo_note = (f" geo={'/'.join(geography.get('countries') or []) or '?'}"
-                            f"|{'/'.join(geography.get('regions') or []) or '?'} (new)")
-            logger.info(
-                f"Extract signal: job {candidate['job_id']}: "
-                f'{format_extract_signal(extract, raw_residency_scope)}{geo_note}'
-            )
-            logger.debug(f"Place names: job {candidate['job_id']}: {extract.get('place_names')}")
+            # salary.py's own classified line is DEBUG: the Salary line here already says what it decided.
+            for line in format_extract_signal_lines(candidate, extract, raw_residency_scope, geography,
+                                                    location.classified_by_model(extract.get('location', ''))):
+                logger.info(line)
+            logger.debug(f"Place names: {candidate_reference(candidate)}: {extract.get('place_names')}")
             job_trace.record(
                 'classified', geography=geography, salary_facts=extract.get('salary_facts'),
                 likely_spoken_languages=extract.get('likely_spoken_languages'),
@@ -5729,7 +5776,7 @@ async def _evaluate_candidates(
             hard_rule_reason = await apply_hard_rules(candidate, extract)
             if hard_rule_reason:
                 bump(_hard_rule_category(hard_rule_reason))
-                logger.info(f"Rating [{index}/{len(candidates)}]: job {candidate['job_id']}: "
+                logger.info(f'Rating [{index}/{len(candidates)}]: {candidate_reference(candidate)}: '
                             f'{RATING_AUTO_REJECT}/5 by hard rule ({hard_rule_reason}) — saved, not notified')
                 await _save_job(
                     candidate, rating=RATING_AUTO_REJECT, summary=f'auto rejected {hard_rule_reason}',
@@ -5831,7 +5878,7 @@ async def _evaluate_candidates(
                 logger.info(
                     f"Repost: {candidate['company']} — {candidate['title']}: rated {rating}/5, "
                     + ('combined into the message for' if same_run_lead else 'follow-up to')
-                    + f" job {repost.get('job_id')} notified {repost.get('notified')} "
+                    + f" {candidate_reference(repost)} notified {repost.get('notified')} "
                     f"({repost.get('reason') or 'no reason given'})"
                 )
 
@@ -5847,7 +5894,7 @@ async def _evaluate_candidates(
                 except Exception as ex:
                     logger.warning(
                         f"Pay display failed for {candidate['company']} — {candidate['title']} "
-                        f"(job {candidate['job_id']}), notifying without a conversion or estimate: "
+                        f"({candidate_reference(candidate)}), notifying without a conversion or estimate: "
                         f'{type(ex).__name__}: {ex}'
                     )
             # Merged only now, after the pay display: an estimate reaching the target drops the
@@ -5894,13 +5941,13 @@ async def _evaluate_candidates(
             if not should_notify_based_on_rating(rating):
                 notify_note = 'not notified (below the notification rating)'
             elif same_run_lead:
-                notify_note = f"notification queued, combined with job {repost.get('job_id')}"
+                notify_note = f'notification queued, combined with {candidate_reference(repost)}'
             elif repost:
-                notify_note = f"notification queued as a follow-up to job {repost.get('job_id')}"
+                notify_note = f'notification queued as a follow-up to {candidate_reference(repost)}'
             else:
                 notify_note = 'notification queued'
             logger.info(
-                f"Rating [{index}/{len(candidates)}]: job {candidate['job_id']}: {rating}/5 via {rated_by}"
+                f'Rating [{index}/{len(candidates)}]: {candidate_reference(candidate)}: {rating}/5 via {rated_by}'
                 + (f' (fallback: {primary_rater} failed)' if rated_by != primary_rater else '')
                 + f'{triage_note}, {rating_seconds:.0f}s — saved, {notify_note}'
                 + (f'; pay: {pay_note}' if pay_note else '')
@@ -5941,7 +5988,7 @@ async def _evaluate_candidates(
                 # The tool server is down, which says nothing about this job: wait for it, then
                 # rate the job again. Not an eval_error, so no release is used up (2026-11-02).
                 job_key = (candidate['site'], candidate['job_id'])
-                why = f"Stage 2 job {candidate['job_id']} ({candidate['company']})"
+                why = f"Stage 2 {candidate_reference(candidate)} ({candidate['company']})"
                 if job_key not in outage_retried and await tool_server.wait_until_up(outage_url, why):
                     outage_retried.add(job_key)
                     index -= 1
@@ -5950,8 +5997,8 @@ async def _evaluate_candidates(
                     # The server went down again on the retry. Hand this job back and go on; the
                     # next job waits for the server in its turn.
                     note = release_after_outage(candidate, outage_url, ex)
-                    logger.error(f"Stage 2: {candidate['company']} — {candidate['title']} (job "
-                                 f"{candidate['job_id']}) failed again on {outage_url} after the "
+                    logger.error(f"Stage 2: {candidate['company']} — {candidate['title']} ("
+                                 f"{candidate_reference(candidate)}) failed again on {outage_url} after the "
                                  f'server came back; {note}: {type(ex).__name__}: {ex}')
                     continue
                 # Down for longer than the wait: every remaining job needs the server too.
@@ -5986,7 +6033,7 @@ async def _evaluate_candidates(
             console.print(f"[red]Stage 2 error evaluating {candidate['company']} — {candidate['title']}: {ex}[/red]")
             logger.error(
                 f"Stage 2 error evaluating {candidate['company']} — {candidate['title']} "
-                f"(job {candidate['job_id']}); not rated, saved or notified this run; {retry_note}: "
+                f"({candidate_reference(candidate)}); not rated, saved or notified this run; {retry_note}: "
                 f'{type(ex).__name__}: {ex}'
             )
 
@@ -6893,7 +6940,7 @@ def read_job_ids_file(path: Path) -> list[dict]:
         company = fields[2] if len(fields) > 2 else ''
         jobs.append({
             'site': 'linkedin', 'job_id': job_id, 'url': job_url('linkedin', job_id),
-            'title': title or f'(job {job_id})', 'company': company or '(unknown company)',
+            'title': title or f'({job_reference(JOB_REFERENCE_DEFAULT_SITE, job_id)})', 'company': company or '(unknown company)',
             'date_posted': '', 'snippet': '',
         })
     return jobs
@@ -6937,7 +6984,7 @@ async def run_job_ids_replay(job_ids_path: Path, browser_mode: str = 'headless')
         # minutes, and with DEBUG-only logging it looked hung (2026-10-22).
         verdict = (f'not opened, as Stage 1 would have dropped it — {screened[job["job_id"]]}'
                    if job['job_id'] in screened else 'queued for Stage 2')
-        logger.info(f"Replay screen [{position}/{len(jobs)}]: job {job['job_id']} {job['company']} — {verdict}")
+        logger.info(f"Replay screen [{position}/{len(jobs)}]: {candidate_reference(job)} {job['company']} — {verdict}")
 
     stage_stats = {name: new_stage_stats() for name in (
         'reference_summary', 'extraction', 'rating', 'recruiter_repost', 'salary', 'salary_estimate')}

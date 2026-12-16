@@ -62,6 +62,7 @@ from agentic_job_search.config import (
     UI_STRUCTURAL_CHIPS,
     is_mid_rated,
 )
+from agentic_job_search.job_reference import candidate_reference, job_reference
 from agentic_job_search.text_budget import pages_to_prompt, snippet, truncate_reported
 from agentic_job_search.triage import chat_openrouter
 
@@ -615,13 +616,13 @@ def save_raw_posting(candidate: dict, text: str, source: str, chars_sent_to_mode
         'chars_sent_to_model': chars_sent_to_model,
     }, sort_keys=True, allow_unicode=True)
     body = truncate_reported(
-        text, RAW_POSTING_MAX_CHARS, f"raw posting capture for job {candidate.get('job_id')}")
+        text, RAW_POSTING_MAX_CHARS, f'raw posting capture for {candidate_reference(candidate)}')
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f'---\n{header}---\n{body}', encoding='utf-8')
     except OSError as ex:
         logger.warning(
-            f"Could not retain the raw posting for job {candidate.get('job_id')} at {path}: "
+            f'Could not retain the raw posting for {candidate_reference(candidate)} at {path}: '
             f'{type(ex).__name__}: {ex} — continuing without it.'
         )
         return None
@@ -742,7 +743,7 @@ def load_recruiter_notifications(today: date | None = None) -> list[dict]:
             notified = _parse_iso_date(entry.get('notified'))
         except ValueError as ex:
             logger.warning(
-                f'Ignoring entry for job {entry.get("job_id")!r} in {RECRUITER_NOTIFICATIONS_PATH}: '
+                f'Ignoring entry for {candidate_reference(entry)} in {RECRUITER_NOTIFICATIONS_PATH}: '
                 f'bad `notified` date ({ex})'
             )
             continue
@@ -761,7 +762,7 @@ def record_recruiter_notification(candidate: dict, extract: dict, today: date | 
     agency = str(extract.get('company') or candidate.get('company') or '').strip()
     job_id = str(candidate.get('job_id') or '')
     if _replay_dir is not None:
-        logger.info(f'Replay: not recording the notification for {agency} (job {job_id})')
+        logger.info(f'Replay: not recording the notification for {agency} ({candidate_reference(candidate)})')
         return {}
     entry = {
         # The name as written: folding happens at the comparison, via `agency_key`.
@@ -775,7 +776,7 @@ def record_recruiter_notification(candidate: dict, extract: dict, today: date | 
         'notified': (today or date.today()).isoformat(),
         'description': truncate_reported(
             str(extract.get('description') or ''), RECRUITER_DESCRIPTION_MAX_CHARS,
-            f'recruiter-notification description for job {job_id}'),
+            f'recruiter-notification description for {candidate_reference(candidate)}'),
     }
     entries = [e for e in load_recruiter_notifications(today=today) if str(e.get('job_id') or '') != job_id]
     entries.insert(0, entry)
@@ -885,7 +886,7 @@ async def recruiter_repost_of(
         'end_client': str(extract.get('end_client') or ''),
         'description': truncate_reported(
             str(extract.get('description') or ''), RECRUITER_DESCRIPTION_MAX_CHARS,
-            f'repost-check description for job {job_id}'),
+            f'repost-check description for {candidate_reference(candidate)}'),
     }
     prompt = _repost_match_prompt(new_posting, priors)
     structured: dict | None = None
@@ -940,14 +941,14 @@ async def recruiter_repost_of(
                                          model=ANTHROPIC_MODEL_NAME_LOW, prompt=prompt, structured_output=structured)
     except Exception as ex:
         logger.warning(
-            f'Repost check failed for {agency!r} job {job_id} ({unwrap_exception(ex)}) — '
+            f'Repost check failed for {agency!r} {candidate_reference(candidate)} ({unwrap_exception(ex)}) — '
             f'notifying anyway.'
         )
         return None
 
     if not structured:
         logger.warning(
-            f'Repost check returned no structured output for {agency!r} job {job_id} — '
+            f'Repost check returned no structured output for {agency!r} {candidate_reference(candidate)} — '
             f'notifying anyway.'
         )
         return None
@@ -1568,7 +1569,7 @@ def record_job_outcome(site: str, job_id: str, outcome: str, rating: int | None 
         trace.add('outcome', {'outcome': outcome, 'check': check, 'rating': rating, 'reason': summary})
     record = _listing_records.get((site, job_id))
     if record is None:
-        logger.warning(f'record_job_outcome: no listing record for {site}/{job_id} ({outcome})')
+        logger.warning(f'record_job_outcome: no listing record for {job_reference(site, job_id)} ({outcome})')
         return
     record['outcome'] = outcome
     record['rating'] = rating
@@ -2096,6 +2097,8 @@ def relative_posting_age(date_posted: str | None) -> tuple[timedelta, int] | Non
 # line per listing: both mean "seen before, nothing to decide", and on a saturated search they
 # are most of the page.
 RECORD_LISTINGS_FOLDED_STATUSES = ('already_processed', 'already_applied')
+# The record_listings INFO line's short name for a status; a status not listed is shown as it is.
+RECORD_LISTINGS_STATUS_LABELS = {'already_applied': 'applied', 'already_processed': 'processed'}
 
 
 async def do_check_and_record_job(
@@ -2123,8 +2126,8 @@ async def do_check_and_record_job(
         # A 'new' listing is queued straight after, and queue_candidate logs the same job with its query.
         quiet = (status in RECORD_LISTINGS_FOLDED_STATUSES or status == 'new') and not log_folded_statuses
         logger.log(logging.DEBUG if quiet else logging.INFO,
-                   f'check_and_record_job: {status} — {company} — {description} '
-                   f'[{site}/{job_id}, date_posted={date_posted!r}]')
+                   f'check_and_record_job: {status} {job_reference(site, job_id)} {company} — {description} '
+                   f'(date_posted={date_posted!r})')
         return {'content': [{'type': 'text', 'text': status}]}
 
     key = (site, job_id)
@@ -2133,14 +2136,14 @@ async def do_check_and_record_job(
 
     matched_pdf = await company_matches_applied(company, description)
     if matched_pdf is not None:
-        logger.debug(f'Skipping {company} [{site}/{job_id}] — already applied ({matched_pdf})')
+        logger.debug(f'Skipping {job_reference(site, job_id)} {company} — already applied ({matched_pdf})')
         return _result('already_applied')
 
     try:
         posted = parse_posting_date(date_posted)
     except ValueError as ex:
         # Unknown age is not a reason to skip; the Stage 2 stale rule gets another look.
-        logger.warning(f'{site} job {job_id} ({company}): {ex} — treating its age as unknown')
+        logger.warning(f'{job_reference(site, job_id)} ({company}): {ex} — treating its age as unknown')
         posted = None
     if posted and (date.today() - posted).days > JOB_MAX_AGE_DAYS:
         return _result('too_old')
@@ -2207,7 +2210,7 @@ async def do_queue_candidate(
             record['query'] = query
             record['url'] = url or record['url']
             record['summary'] = reason
-        logger.info(f'queue_candidate: SKIPPED {company} — {title} [{site}/{job_id}]: {reason}')
+        logger.info(f'queue_candidate: SKIPPED {job_reference(site, job_id)} {company} — {title}: {reason}')
         # Not left processed (2026-11-13): both screens read preferences, so a skip recorded for
         # good outlived the preference that caused it. Both are cheap to repeat (a regex and the
         # cached location classifier), so the next run screens the card again.
@@ -2224,10 +2227,10 @@ async def do_queue_candidate(
             record['outcome'] = 'duplicate_listing'
             record['query'] = _current_query or query
             record['url'] = url or record['url']
-            record['summary'] = f'same company and title as {site}/{representative}'
+            record['summary'] = f'same company and title as {job_reference(site, representative)}'
         # Left processed: the representative is rated, and this copy would only be rated again.
-        logger.debug(f'queue_candidate: DUPLICATE {company} — {title} [{site}/{job_id}] '
-                     f'of {site}/{representative}')
+        logger.debug(f'queue_candidate: DUPLICATE {job_reference(site, job_id)} {company} — {title} '
+                     f'of {job_reference(site, representative)}')
         return {'content': [{'type': 'text', 'text': (
             f'Skipped (not queued): same company and title as job {representative}, already queued. '
             'Continue with the next listing.')}]}
@@ -2257,7 +2260,7 @@ async def do_queue_candidate(
         record['url'] = url or record['url']
         record['snippet'] = snippet
         record['outcome'] = 'queued'
-    logger.debug(f'queue_candidate: {company} — {title} [{site}/{job_id}, query={query!r}]')
+    logger.debug(f'queue_candidate: {job_reference(site, job_id)} {company} — {title} (query={query!r})')
     return {'content': [{'type': 'text', 'text': f'Queued: {company} — {title}'}]}
 
 
@@ -2323,25 +2326,29 @@ async def do_record_listings(jobs: list[dict], query: str | None = None) -> str:
     new_duplicates = {rep: ids[before_duplicates.get(rep, 0):] for rep, ids in _duplicate_listings.items()}
     new_duplicates = {rep: ids for rep, ids in new_duplicates.items() if ids}
     duplicates = sum(len(ids) for ids in new_duplicates.values())
-    duplicate_note = ''.join(f'; {len(ids)} duplicate(s) of linkedin={rep}: {",".join(ids)}'
-                             for rep, ids in new_duplicates.items())
     cap_note = f' (capped from {len(usable)})' if len(usable) > len(capped) else ''
     parts = ', '.join(f'{count} {status}' for status, count in sorted(tally.items()))
     for status in RECORD_LISTINGS_FOLDED_STATUSES:
         if (ids := folded_ids.get(status)):
             # Every id, never a sample — at DEBUG: the run audit log lists each listing with its
             # status, and at INFO this was the longest line of the log (20+ ids, 2026-10-14).
-            logger.debug(f'{status}: {len(ids)}/{len(capped)} linkedin={",".join(ids)}')
+            logger.debug(f'{status}: {len(ids)}/{len(capped)} {job_reference("linkedin", ids)}')
     # The companies say WHY a listing was skipped, but at INFO they made the summary the longest
     # line of a search (2026-12-08); audit §4 lists each listing with its company.
     if applied_companies:
         applied = ', '.join(f'{name} ×{n}' if n > 1 else name
                             for name, n in Counter(c or '(no company)' for c in applied_companies).items())
         logger.debug(f'already_applied companies: {applied}')
-    queued_note = f' linkedin={",".join(queued_ids)}' if queued_ids else ''
-    logger.info(f'record_listings: {len(capped)}{cap_note} — {parts}; '
-                f'{queued} queued{queued_note}, {skipped} skipped by title or card, '
-                f'{duplicates} duplicate listing(s){duplicate_note}')
+    # Two or more short lines, not one long one (2026-12-16): the counts, then the queued ids, then
+    # each duplicate with the listing it collapsed into.
+    short_parts = ', '.join(f'{count} {RECORD_LISTINGS_STATUS_LABELS.get(status, status)}'
+                            for status, count in sorted(tally.items()))
+    logger.info(f'record_listings: {len(capped)}{cap_note}: {short_parts}, {skipped} skipped, '
+                f'{duplicates} duplicate')
+    if queued_ids:
+        logger.info(f'record_listings: queued {job_reference("linkedin", queued_ids)}')
+    for rep, ids in new_duplicates.items():
+        logger.info(f'record_listings: duplicate {job_reference("linkedin", ids)} of {job_reference("linkedin", rep)}')
     return (f'recorded {len(capped)}{cap_note}: {parts}. {queued} queued, '
             f'{skipped} skipped by title or card, {duplicates} duplicate listing(s) of one already '
             'queued. Continue with the next search.')

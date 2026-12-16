@@ -29,9 +29,20 @@ from agentic_job_search.config import (
 )
 from agentic_job_search.endpoint_pin import endpoint_failed, routing_for
 from agentic_job_search.evidence import CITATION_INSTRUCTION, QUOTE_SUFFIX, quotes_from, ungrounded_fields, with_quotes
+from agentic_job_search.job_reference import candidate_reference
 from agentic_job_search.text_budget import quote_for_error, snippet
 
 logger = logging.getLogger(__name__)
+
+# The separator after which a LinkedIn title carries extras: "Forward Deployed AI Engineer - LLMs, Agentic AI, Python".
+TITLE_EXTRAS_SEPARATOR = ' - '
+
+
+def title_main_part(title: str) -> str:
+    '''The title up to its first TITLE_EXTRAS_SEPARATOR, for the Extract log line (the user's choice, 2026-12-16).
+
+    The whole title stays in the job's trace and its saved posting.'''
+    return title.split(TITLE_EXTRAS_SEPARATOR, 1)[0]
 
 _SUBMIT_TOOL_NAME = 'submit_job_extract'
 # The system prompt and the page; a conversation reset after an endpoint defect keeps only these.
@@ -201,7 +212,7 @@ async def extract_job_page_openrouter(
                              messages=list(messages), error=f'{type(ex).__name__}: {ex}',
                              seconds=round(time.monotonic() - call_started, 2))
             logger.warning(
-                f"Extract (openrouter): job {candidate['job_id']} {candidate['company']} — {candidate['title']}: "
+                f"Extract/openrouter: {candidate_reference(candidate)} {candidate['company']} — {candidate['title']}: "
                 f"chat with {MODEL_NAME_EXTRACTOR} failed (iteration {iteration + 1}): {type(ex).__name__}: {ex}"
             )
             if endpoint_failed(MODEL_NAME_EXTRACTOR, routing, ex) and not retried:
@@ -217,14 +228,14 @@ async def extract_job_page_openrouter(
             data = json.loads(raw)
         except json.JSONDecodeError as ex:
             logger.warning(
-                f"Extract (openrouter): job {candidate['job_id']} {candidate['company']} — {candidate['title']}: "
+                f"Extract/openrouter: {candidate_reference(candidate)} {candidate['company']} — {candidate['title']}: "
                 f"chat with {MODEL_NAME_EXTRACTOR} (iteration {iteration + 1}) returned invalid JSON ({ex}): "
                 f"{quote_for_error(raw, 'OpenRouter extract reply')}"
             )
             return kept
         if not data.get('ok'):
             logger.warning(
-                f"Extract (openrouter): job {candidate['job_id']} {candidate['company']} — {candidate['title']}: "
+                f"Extract/openrouter: {candidate_reference(candidate)} {candidate['company']} — {candidate['title']}: "
                 f"chat failed (iteration {iteration + 1}): {quote_for_error(raw, 'OpenRouter extract error reply')}"
             )
             if endpoint_failed(MODEL_NAME_EXTRACTOR, routing, str(data.get('error') or raw)) and not retried:
@@ -240,7 +251,7 @@ async def extract_job_page_openrouter(
         tool_calls = data.get('tool_calls')
         if not tool_calls:
             logger.warning(
-                f"Extract (openrouter): job {candidate['job_id']} {candidate['company']} — {candidate['title']}: "
+                f"Extract/openrouter: {candidate_reference(candidate)} {candidate['company']} — {candidate['title']}: "
                 f"model stopped without submitting (iteration {iteration + 1}, "
                 f"finish_reason={data.get('finish_reason')})"
             )
@@ -255,7 +266,7 @@ async def extract_job_page_openrouter(
                 args = json.loads(tool_call['function'].get('arguments') or '{}')
             except json.JSONDecodeError as ex:
                 logger.warning(
-                    f"Extract (openrouter): job {candidate['job_id']} {candidate['company']} — {candidate['title']}: "
+                    f"Extract/openrouter: {candidate_reference(candidate)} {candidate['company']} — {candidate['title']}: "
                     f"{name} called with invalid JSON arguments ({ex}): "
                     f"{quote_for_error(tool_call['function'].get('arguments'), 'OpenRouter extract tool arguments')}"
                 )
@@ -285,7 +296,7 @@ async def extract_job_page_openrouter(
                 # there is no other endpoint to try, so the thin extract is kept as before.
                 defect = f'submit_job_extract carried none of the optional fields {list(_SUBMIT_OPTIONAL_FIELDS)}'
                 logger.warning(
-                    f"Extract (openrouter): job {candidate['job_id']} {candidate['company']} — {candidate['title']}: "
+                    f"Extract/openrouter: {candidate_reference(candidate)} {candidate['company']} — {candidate['title']}: "
                     f'{defect} (iteration {iteration + 1}, routing {routing}); dropping the endpoint and asking again'
                 )
                 endpoint_failed(MODEL_NAME_EXTRACTOR, routing, defect)
@@ -299,7 +310,7 @@ async def extract_job_page_openrouter(
                 unquoted = [f for f in ungrounded if not quotes[f]]
                 not_found = [f for f in ungrounded if quotes[f]]
                 logger.info(
-                    f"Extract (openrouter): job {candidate['job_id']} {candidate['company']} — "
+                    f"Extract/openrouter: {candidate_reference(candidate)} {candidate['company']} — "
                     f"{snippet(candidate['title'], LOG_TITLE_MAX_CHARS)}: {len(ungrounded)} field(s) not grounded "
                     f'(no quote: {", ".join(unquoted) or "none"}; quote not in the page: '
                     f'{", ".join(f"{f}={quotes[f]!r}" for f in not_found) or "none"}); asking once more'
@@ -317,11 +328,11 @@ async def extract_job_page_openrouter(
             extract = extract_from_args(args)
             extract[FIELD_CONFIDENCE_KEY], dropped = field_confidence_from_args(args)
             if dropped:
-                logger.info(f"Extract (openrouter): job {candidate['job_id']}: field confidence entries not "
+                logger.info(f'Extract/openrouter: {candidate_reference(candidate)}: field confidence entries not '
                             f'recorded (unknown field or not 1-5): {dropped!r}')
             logger.info(
-                f"Extract (openrouter): job {candidate['job_id']} {candidate['company']} — "
-                f"{snippet(candidate['title'], LOG_TITLE_MAX_CHARS)}: "
+                f"Extract/openrouter: {candidate_reference(candidate)} {candidate['company']} "
+                f'"{snippet(title_main_part(candidate["title"]), LOG_TITLE_MAX_CHARS)}": '
                 f"{len(page_text)} page chars read in {time.monotonic() - started:.0f}s"
                 + (f' over {iteration + 1} iterations' if iteration else '')
                 + f', ${total_cost:.4f}'
@@ -331,7 +342,7 @@ async def extract_job_page_openrouter(
             del messages[_INITIAL_MESSAGE_COUNT:]
 
     logger.warning(
-        f"Extract (openrouter): job {candidate['job_id']} {candidate['company']} — {candidate['title']}: "
+        f"Extract/openrouter: {candidate_reference(candidate)} {candidate['company']} — {candidate['title']}: "
         f"iteration cap ({EXTRACTOR_OPENROUTER_MAX_ITERATIONS}) reached without submit, ${total_cost:.4f} spent"
     )
     return kept

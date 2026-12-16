@@ -70,6 +70,7 @@ from agentic_job_search.config import (
     POSTING_AGE_HEADER_MAX_CHARS,
     UI_BLOCK_SIGNATURES,
 )
+from agentic_job_search.job_reference import candidate_reference
 from agentic_job_search.salary import mentions_pay
 from agentic_job_search.scrape_openrouter import parse_evaluate_result
 from agentic_job_search.text_budget import normalize_whitespace, snippet, truncate_reported, truncate_reported_middle
@@ -392,7 +393,7 @@ def save_raw_html(candidate: dict, soup: BeautifulSoup, meta: dict) -> Path | No
         path.write_text(f'<!--\n{header}-->\n{soup}', encoding='utf-8')
     except OSError as ex:
         logger.warning(
-            f"Could not archive the page HTML for job {candidate.get('job_id')} at {path}: "
+            f'Could not archive the page HTML for {candidate_reference(candidate)} at {path}: '
             f'{type(ex).__name__}: {ex} — continuing without it.'
         )
         return None
@@ -708,10 +709,10 @@ async def decide_unknown_blocks(soup: BeautifulSoup, candidate: dict, stage_stat
                     raise ValueError(f'"decisions" is {type(raw.get("decisions")).__name__}, not a list')
                 return raw['decisions']
 
-            verdicts = reply.parse(decisions_of, f'page-section classification for job {candidate.get("job_id")}')
+            verdicts = reply.parse(decisions_of, f'page-section classification for {candidate_reference(candidate)}')
         except Exception as ex:
             logger.warning(
-                f"Page-section classification failed for job {candidate.get('job_id')} "
+                f'Page-section classification failed for {candidate_reference(candidate)} '
                 f'({unwrap_exception(ex)}) — keeping {len(unseen)} unknown section(s): {unseen}'
             )
             verdicts = []
@@ -726,7 +727,7 @@ async def decide_unknown_blocks(soup: BeautifulSoup, candidate: dict, stage_stat
                 # Verify Source Reference: "this block is clutter" stands only on words of the block.
                 sample = norm(by_signature[sig][0].get_text(' '))
                 grounded = (await evidence.verify_claims(
-                    'page_section', f"job {candidate.get('job_id')} section {sig!r}",
+                    'page_section', f'{candidate_reference(candidate)} section {sig!r}',
                     [evidence.Claim('remove', True, str(verdict.get('quote') or ''))], sample,
                     f'page section {sig!r}', stage_stats))['remove']
                 if not grounded.accepted:
@@ -738,7 +739,7 @@ async def decide_unknown_blocks(soup: BeautifulSoup, candidate: dict, stage_stat
                 'sample': snippet(norm(by_signature[sig][0].get_text(' ')), PAGE_SECTION_SAMPLE_MAX_CHARS),
             }
             logger.warning(
-                f'New LinkedIn page section {sig!r} (job {candidate.get("job_id")}): {decision} — '
+                f'New LinkedIn page section {sig!r} ({candidate_reference(candidate)}): {decision} — '
                 f'{decisions[sig]["reason"]}. Recorded in {PAGE_SECTIONS_PATH.name}; edit it to overrule.'
             )
         if verdicts:
@@ -754,7 +755,7 @@ async def decide_unknown_blocks(soup: BeautifulSoup, candidate: dict, stage_stat
             if mentions_pay(text):
                 logger.warning(
                     f'Page section {sig!r} is marked remove but holds pay wording — kept '
-                    f"(job {candidate.get('job_id')}): {snippet(text, PAGE_SECTION_SAMPLE_MAX_CHARS)!r}")
+                    f'({candidate_reference(candidate)}): {snippet(text, PAGE_SECTION_SAMPLE_MAX_CHARS)!r}')
                 continue
             removed.append({'what': f'section {sig!r}', 'chars': len(text)})
             block.decompose()
@@ -807,7 +808,7 @@ async def _read_snapshot(candidate: dict, call: BrowserCall, reason: str) -> Job
     logger.warning(f"Job page {candidate.get('job_id')}: reading the accessibility snapshot instead — {reason}")
     snapshot = normalize_whitespace(await call('browser_snapshot', {}))
     budgeted = truncate_reported_middle(
-        snapshot, EXTRACTOR_SNAPSHOT_MAX_CHARS, f"page snapshot for job {candidate.get('job_id')}")
+        snapshot, EXTRACTOR_SNAPSHOT_MAX_CHARS, f'page snapshot for {candidate_reference(candidate)}')
     tools_generic.save_raw_posting(candidate, snapshot, 'snapshot', len(budgeted))
     return JobPage(text=budgeted, source='snapshot')
 
@@ -851,21 +852,21 @@ async def read_job_page(candidate: dict, call: BrowserCall, stage_stats: dict | 
     for attempt in range(LINKEDIN_PAGE_CAPTURE_RETRIES + 1):
         await call('browser_wait_for', {'time': EXTRACT_PAGE_RENDER_WAIT_SECONDS})
         try:
-            capture = await _capture_dom(call, f'job {job_id}')
+            capture = await _capture_dom(call, candidate_reference(candidate))
         except Exception as ex:
             return await _read_snapshot(candidate, call, f'the DOM capture failed: {type(ex).__name__}: {ex}')
         soup = BeautifulSoup(capture['html'], 'lxml')
         if soup.find(id=_ABOUT_JOB_ID_RE) is not None:
             break
-        logger.info(f'Job page {job_id}: no description yet (attempt {attempt + 1}), waiting again')
+        logger.info(f'Job page {candidate_reference(candidate)}: no description yet (attempt {attempt + 1}), waiting again')
     else:
         return await _read_snapshot(candidate, call, 'the page has no JobDetails_AboutTheJob_ section')
-    await browse_page(call, f'job page {job_id}')
+    await browse_page(call, f'job page {candidate_reference(candidate)}')
 
     company_slug = posting_company_slug(soup)
     header = header_card(soup)
     if not header.title:
-        logger.info(f'Job page {job_id}: the header card could not be read (title, company, posted age, badges '
+        logger.info(f'Job page {candidate_reference(candidate)}: the header card could not be read (title, company, posted age, badges '
                     'and the location-mismatch check fall back to the search card or the extractor)')
     js_counts = strip_js(soup)
     company = posting_company(soup) or str(candidate.get('company') or '') or None
@@ -895,10 +896,10 @@ async def read_job_page(candidate: dict, call: BrowserCall, stage_stats: dict | 
     # Routine success is DEBUG: the Extract line already gives the page's size.
     logger.log(
         logging.INFO if unusual or not removed else logging.DEBUG,
-        f"Job page {job_id}: DOM {len(capture['html']):,} chars → {len(text):,} chars of text; "
+        f"Job page {candidate_reference(candidate)}: DOM {len(capture['html']):,} chars → {len(text):,} chars of text; "
         f"removed {len(removed)} block(s) ({sum(r['chars'] for r in removed):,} chars){unusual}"
     )
-    logger.debug(f'Job page {job_id}: removed {removed_summary}; JS {js_counts}; assets {asset_counts}')
+    logger.debug(f'Job page {candidate_reference(candidate)}: removed {removed_summary}; JS {js_counts}; assets {asset_counts}')
     return JobPage(text=text, source='dom', removed=removed, company_slug=company_slug,
                    listed_location=header.location, header=header, posting_company=company or '', dom_chars=len(capture['html']),
                    removed_chars=sum(r['chars'] for r in removed), markdown=markdown)

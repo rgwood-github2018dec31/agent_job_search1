@@ -34,6 +34,7 @@ from utils_tools_n_agents_common.mcp_client import unwrap_exception
 from agentic_job_search import config as config_module
 from agentic_job_search import job_trace
 from agentic_job_search.config import LLM_LOCAL_PURPOSE_SHADOW
+from agentic_job_search.job_reference import job_reference
 from agentic_job_search.preferences import RUN_DIR
 
 logger = logging.getLogger(__name__)
@@ -159,7 +160,7 @@ async def _work() -> None:
             shadow['error'] = unwrap_exception(ex)
             status = STATUS_SHADOW_ERROR
             logger.warning(f"Shadow: {model} failed on the {item['call_site']} call "
-                           f"(job {item['job_id'] or '-'}): {shadow['error']}")
+                           f"({job_reference(item.get('site'), item['job_id'] or '-')}): {shadow['error']}")
         shadow['seconds'] = round(time.monotonic() - started, 2)
         _in_flight = None
         _write(item, status, shadow)

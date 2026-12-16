@@ -2247,7 +2247,7 @@ async def test_read_page_logs_and_returns_none_when_the_browser_fails(monkeypatc
     with caplog.at_level(logging.WARNING):
         page = await agent.read_page(_make_candidate(job_id='77'), 'http://localhost:1/mcp', agent.new_stage_stats())
     assert page is None
-    assert any('Reading the page failed' in r.message and 'job 77' in r.message for r in caplog.records)
+    assert any('Reading the page failed' in r.message and 'linkedin:77' in r.message for r in caplog.records)
 
 
 async def test_read_page_hands_a_tool_server_outage_to_stage_2(monkeypatch):
@@ -5188,6 +5188,33 @@ async def test_resolve_salary_reads_several_ranges_as_their_widest_span(monkeypa
     assert [r['applies_to'] for r in facts['ranges']] == ['US', 'Canada']
     assert facts['currency_source'] == 'stated'
     assert salary.bounds_cover_the_text(facts)
+
+
+async def test_resolve_salary_labels_a_span_in_no_range_currency_converted(monkeypatch, tmp_path):
+    '''2026-12-16, job 4499335765: USD and EUR ranges spanned in CAD were labelled CAD `stated`.'''
+    monkeypatch.setattr(salary, 'SALARY_CACHE_PATH', tmp_path / 'salary_cache.yaml')
+    monkeypatch.setattr(salary, '_cache', None)
+    monkeypatch.setattr(salary.preferences, 'salary_conversion', lambda: ('CAD', frozenset({'CAD'})))
+    rates = {'USD': 0.5, 'EUR': 0.25}   # quote units per one CAD
+    monkeypatch.setattr(salary.fx, 'amount_for_comparison',
+                        lambda amount, currency, to: amount if currency == to else amount / rates[currency])
+    text = ('$222,033 USD per year for team members in regions outside the United States, United Kingdom, '
+            'and Canada, converted to €195,750 EUR for eligible regions')
+
+    async def _fake(prompt, model=None):
+        return chat_reply('{"kind": "single", "ranges": ['
+                          '{"minimum": 222033, "maximum": 222033, "currency": "USD", "period": "year", '
+                          '"applies_to": "outside the US, UK and Canada", "quote": "$222,033 USD per year"},'
+                          '{"minimum": 195750, "maximum": 195750, "currency": "EUR", "period": "year", '
+                          '"applies_to": "eligible regions", "quote": "€195,750 EUR"}]}', 0.0)
+
+    monkeypatch.setattr(salary, 'chat_openrouter', _fake)
+    facts = await salary.resolve_salary({'salary': text, 'location': 'Netherlands (Remote)'}, countries=['Netherlands'])
+    assert (facts['currency'], facts['currency_source']) == ('CAD', 'converted')
+    assert salary.range_currencies(facts) == ['USD', 'EUR']
+    assert [r['currency'] for r in facts['ranges']] == ['USD', 'EUR']
+    # The posting named its currencies: no "CAD from ..." note reaches the rater or the 💰 line.
+    assert agent.salary_currency_note(facts) == ''
 
 
 def test_widest_span_keeps_the_first_range_without_a_rate(monkeypatch, caplog):
@@ -10060,11 +10087,11 @@ async def test_record_listings_logs_already_processed_on_one_line(monkeypatch, t
     info = _info_messages(caplog)
     assert not [m for m in info if m.startswith('already_processed:')]
     debug = [r.message for r in caplog.records if r.levelno == logging.DEBUG]
-    assert 'already_processed: 2/3 linkedin=111,333' in debug
+    assert 'already_processed: 2/3 linkedin:111,333' in debug
     assert not [m for m in info if m.startswith('check_and_record_job:')]
     assert not [m for m in info if m.startswith('queue_candidate:')]
     summary = [m for m in info if m.startswith('record_listings:')]
-    assert len(summary) == 1 and '1 queued linkedin=222' in summary[0], summary
+    assert summary[-1] == 'record_listings: queued linkedin:222', summary
     debug = [r.message for r in caplog.records if r.levelno == logging.DEBUG]
     assert sum('check_and_record_job: already_processed' in m for m in debug) == 2, 'DEBUG keeps each listing'
 
@@ -10093,8 +10120,8 @@ async def test_record_listings_logs_already_applied_on_one_line(monkeypatch, tmp
     assert not [m for m in info if m.startswith('check_and_record_job:')]
     assert not [m for m in info if m.startswith('queue_candidate:')]
     summary = [m for m in info if m.startswith('record_listings:')]
-    assert len(summary) == 1 and '1 queued linkedin=222' in summary[0], summary
-    assert summary[0].startswith('record_listings: 3 — 1 already_applied, 1 already_processed'), summary
+    assert summary == ['record_listings: 3: 1 applied, 1 processed, 1 new, 0 skipped, 0 duplicate',
+                       'record_listings: queued linkedin:222'], summary
     debug = [r.getMessage() for r in caplog.records if r.levelname == 'DEBUG']
     assert 'already_applied companies: Acme' in debug, 'the company still says why it was skipped, at DEBUG'
 
@@ -10105,7 +10132,7 @@ async def test_a_direct_check_still_logs_an_already_processed_listing(monkeypatc
     _fresh_listing_state(monkeypatch, tmp_path, processed={('linkedin', '111')})
     with caplog.at_level(logging.INFO, logger=tools.logger.name):
         await tools.do_check_and_record_job('linkedin', '111', 'Acme', 'Staff AI Engineer')
-    assert any('check_and_record_job: already_processed' in m and 'linkedin/111' in m
+    assert any('check_and_record_job: already_processed' in m and 'linkedin:111' in m
                for m in _info_messages(caplog))
 
 
@@ -11584,7 +11611,7 @@ def test_recruiter_notification_with_a_bad_date_is_dropped_and_logged(tmp_path, 
     ]), encoding='utf-8')
     monkeypatch.setattr(tools, 'RECRUITER_NOTIFICATIONS_PATH', path)
     assert [e['job_id'] for e in tools.load_recruiter_notifications()] == ['1']
-    assert any("'2'" in m and "'yesterday'" in m for m in _warnings(caplog))
+    assert any('linkedin:2' in m and "'yesterday'" in m for m in _warnings(caplog))
 
 
 def test_parse_added_date_raises_and_the_blacklist_warns_with_the_value(monkeypatch, caplog):
@@ -12453,26 +12480,52 @@ async def test_run_scraper_writes_the_narration_of_a_query_that_aborts(monkeypat
     assert agent._active_narration is None
 
 
-def test_extract_signal_omits_empty_fields():
+NETHERLANDS_SENTENCE = 'Our partner is looking for a Staff Data Scientist based in Netherlands.'
+NETHERLANDS_SALARY = ('$222,033 USD per year for team members in regions outside the United States, United Kingdom, '
+                      'and Canada, converted to €195,750 EUR for eligible regions; Stock options are offered in '
+                      'addition to annual compensation.')
+
+
+def test_extract_signal_lines_quote_the_posting_then_show_the_mapping():
+    '''The extract's log lines, on the 2026-12-10 extract of linkedin:4499335765 (the lines the user approved).'''
+    extract = {
+        'date_posted': '1 day ago', 'location': 'Netherlands (Remote)', 'posting_language': 'english',
+        'likely_spoken_languages': {'dutch': 0.7, 'english': 0.3}, 'relocation': 'Netherlands',
+        'residency_scope': 'country_only', 'is_agency': True, 'salary': NETHERLANDS_SALARY,
+        'quotes': {'location': NETHERLANDS_SENTENCE, 'relocation': 'based in Netherlands'},
+        'gate_quotes': {'relocation': ['based in Netherlands'],
+                        'residency_scope': [NETHERLANDS_SENTENCE, 'Netherlands']},
+        'salary_facts': {'kind': 'single', 'currency': 'CAD', 'period': 'year', 'source': 'llm',
+                         'currency_source': 'converted',
+                         'ranges': [{'currency': 'USD'}, {'currency': 'EUR'}]},
+    }
+    lines = agent.format_extract_signal_lines(
+        {'site': 'linkedin', 'job_id': '4499335765'}, extract, 'country_only',
+        {'countries': ['Netherlands'], 'regions': ['western_europe']})
+    assert lines == [
+        'Extract signal: linkedin:4499335765: 1 day ago | english | dutch 0.7, english 0.3 | agency',
+        f'Location: linkedin:4499335765: "{NETHERLANDS_SENTENCE}" -> "Netherlands (Remote)" -> Netherlands, western_europe',
+        'Relocation: linkedin:4499335765: "based in Netherlands" -> Netherlands',
+        f'Residency scope: linkedin:4499335765: "{NETHERLANDS_SENTENCE}" + "Netherlands" -> country_only',
+        f'Salary: linkedin:4499335765: "{NETHERLANDS_SALARY}" -> single CAD/year (llm, converted from USD, EUR, 2 ranges)',
+    ]
+
+
+def test_extract_signal_lines_leave_out_what_is_empty():
     absent = {'kind': 'absent', 'currency': '', 'period': '', 'source': 'deterministic'}
-    quiet = agent.format_extract_signal(
+    lines = agent.format_extract_signal_lines(
+        {'site': 'linkedin', 'job_id': '1'},
         {'location': 'Canada (Remote)', 'closed': False, 'language_requirement': '', 'place_names': [],
-         'residency_scope': '', 'salary': '', 'salary_facts': absent}, '')
-    assert quiet == "location='Canada (Remote)'"
+         'residency_scope': '', 'salary': '', 'salary_facts': absent}, '', {'countries': ['Canada']})
+    assert lines == ['Extract signal: linkedin:1: (every field empty)',
+                     'Location: linkedin:1: "Canada (Remote)" -> Canada'], 'no quote, relocation, residency or salary'
 
-    full = agent.format_extract_signal(
-        {'location': 'Canada', 'closed': True, 'residency_scope': 'country_only', 'place_names': ['Canada'],
-         'is_agency': True, 'end_client': 'Acme', 'salary': '$100 CAD per year',
-         'salary_facts': {'kind': 'single', 'currency': 'CAD', 'period': 'year', 'source': 'deterministic'}},
-        '')
-    assert 'closed=True' in full and "end_client='Acme'" in full
-    assert 'place_names' not in full, 'place_names is logged at DEBUG, not on the INFO signal line'
-    assert "residency_scope=''->'country_only'" in full, 'raw and derived shown when they differ'
-    assert "salary='$100 CAD per year'->kind=single currency='CAD' period='year'" in full
-
-    same = agent.format_extract_signal(
-        {'residency_scope': 'country_only', 'salary': '', 'salary_facts': absent}, 'country_only')
-    assert same == "residency_scope='country_only'"
+    changed = agent.format_extract_signal_lines(
+        {'site': 'linkedin', 'job_id': '2'},
+        {'closed': True, 'residency_scope': 'country_only', 'end_client': 'Acme', 'salary': '',
+         'salary_facts': absent}, 'area_wide', {})
+    assert changed[0] == 'Extract signal: linkedin:2: closed | end client Acme'
+    assert changed[1] == 'Residency scope: linkedin:2: area_wide -> country_only', 'raw then derived when they differ'
 
 
 def _stage2_messages(caplog) -> list[str]:
@@ -12487,7 +12540,7 @@ async def test_stage_2_rating_line_says_notified_and_carries_no_reasoning(monkey
     messages = _stage2_messages(caplog)
     rating_lines = [m for m in messages if m.startswith('Rating [1/1]: ')]
     assert len(rating_lines) == 1
-    assert rating_lines[0].startswith('Rating [1/1]: job 222: 5/5 via ')
+    assert rating_lines[0].startswith('Rating [1/1]: linkedin:222: 5/5 via ')
     assert 'Acme' not in rating_lines[0], 'the title and company appear once, on the Extract line'
     assert rating_lines[0].endswith('— saved, notification queued')
     assert 'Stage 2 notifications: 1 of 1 message(s) sent' in messages
@@ -12515,7 +12568,7 @@ async def test_stage_2_reports_a_failed_send(monkeypatch, caplog):
     monkeypatch.setattr(agent, '_send_pipeline_notification', failed_notify)
     with caplog.at_level(logging.INFO, logger='agentic_job_search.agent'):
         await _run_stage2(_make_candidate(job_id='222', company='Acme'), {})
-    assert 'Stage 2 notifications: 0 of 1 message(s) sent; FAILED for job(s) 222' in _stage2_messages(caplog)
+    assert 'Stage 2 notifications: 0 of 1 message(s) sent; FAILED for linkedin:222' in _stage2_messages(caplog)
 
 
 def test_the_rater_is_not_asked_for_company_or_title():
@@ -12601,7 +12654,7 @@ async def test_stage_2_error_releases_the_job_for_the_next_run(tmp_path, monkeyp
 
     assert funnel.get('eval_error') == 1 and funnel.get('eval_error_released') == 1
     assert not record.exists() and ('linkedin', '222') not in tools._processed_jobs
-    assert len(errors) == 1 and '(job 222)' in errors[0]
+    assert len(errors) == 1 and '(linkedin:222)' in errors[0]
     assert 'released for the next run (release 1 of ' in errors[0]
     assert 'ValueError: No JSON object found' in errors[0]
 
@@ -13109,7 +13162,7 @@ def test_read_job_ids_file(tmp_path):
     jobs = agent.read_job_ids_file(path)
     assert [(j['job_id'], j['title'], j['company']) for j in jobs] == [
         ('4464225365', 'Lead AI Engineer', 'Altair Group'),
-        ('4466355340', '(job 4466355340)', '(unknown company)'),
+        ('4466355340', '(linkedin:4466355340)', '(unknown company)'),
     ]
     assert jobs[0]['url'] == tools.job_url('linkedin', '4464225365')
 
@@ -13553,7 +13606,7 @@ async def test_failed_notification_is_kept_and_sent_by_the_next_flush(monkeypatc
     first_run.add(_queued('1', 'Barcelona, Spain'), None)
     await first_run.flush()
     assert sent == []
-    assert [entry['job_ids'] for entry in agent._load_notification_outbox()] == ['1']
+    assert [entry['job_ids'] for entry in agent._load_notification_outbox()] == ['linkedin:1']
 
     telegram_up = True
     await agent.NotificationQueue().flush()   # a later run with no matches of its own
@@ -13569,18 +13622,18 @@ async def test_notification_outbox_drops_messages_older_than_the_max_age(monkeyp
         sent.append(text)
     monkeypatch.setattr(agent, 'telegram_send_message', fake_send)
     stale = (date.today() - timedelta(days=config.NOTIFICATION_OUTBOX_MAX_AGE_DAYS + 1)).isoformat()
-    agent._save_notification_outbox([{'text': 'Old match', 'job_ids': '9', 'kind': 'notification', 'queued_on': stale}])
+    agent._save_notification_outbox([{'text': 'Old match', 'job_ids': 'linkedin:9', 'kind': 'notification', 'queued_on': stale}])
 
     with caplog.at_level(logging.ERROR):
         await agent.resend_notification_outbox()
 
     assert sent == []
-    assert any('dropped the notification for job(s) 9' in r.getMessage() for r in caplog.records)
+    assert any('dropped the notification for linkedin:9' in r.getMessage() for r in caplog.records)
     assert not agent.NOTIFICATION_OUTBOX_PATH.exists()
 
 
 async def test_replay_leaves_the_notification_outbox_alone(tmp_path, monkeypatch):
-    agent._save_notification_outbox([{'text': 'Waiting', 'job_ids': '9', 'kind': 'notification',
+    agent._save_notification_outbox([{'text': 'Waiting', 'job_ids': 'linkedin:9', 'kind': 'notification',
                                       'queued_on': date.today().isoformat()}])
     _replay_on(tmp_path, monkeypatch)
     await agent.resend_notification_outbox()
@@ -13612,9 +13665,9 @@ async def test_same_company_and_title_is_queued_once(monkeypatch, caplog):
     assert [c['job_id'] for c in tools._candidates] == ['1']
     assert tools._duplicate_listings == {'1': ['2', '3']}
     assert tools._listing_records[('linkedin', '2')]['outcome'] == 'duplicate_listing'
-    assert tools._listing_records[('linkedin', '3')]['summary'] == 'same company and title as linkedin/1'
+    assert tools._listing_records[('linkedin', '3')]['summary'] == 'same company and title as linkedin:1'
     assert '1 queued' in summary and '2 duplicate listing(s)' in summary
-    assert '2 duplicate(s) of linkedin=1: 2,3' in caplog.text
+    assert 'record_listings: duplicate linkedin:2,3 of linkedin:1' in caplog.text
 
 
 async def test_same_title_at_another_company_is_not_a_duplicate(monkeypatch):

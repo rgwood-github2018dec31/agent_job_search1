@@ -25,6 +25,7 @@ from dataclasses import asdict, dataclass, field
 
 from agentic_job_search import evidence, job_trace
 from agentic_job_search.config import GATE_FIELDS_ATTEMPTS, GATE_FIELDS_TEMPERATURE, MODEL_NAME_GATE_FIELDS
+from agentic_job_search.job_reference import candidate_reference
 from agentic_job_search.linkedin_page import JobPage
 from agentic_job_search.location import classify_location, is_eu_member
 from agentic_job_search.triage import UnusableToolCallError, chat_openrouter_tool, extract_json_object
@@ -253,7 +254,7 @@ async def ask_gate_fields(candidate: dict, extract: dict, page: JobPage, stage_s
     # (Read LinkedIn Page Signed Out), and the prompt asks for header facts to be quoted (2026-11-06: Sii,
     # Mapbox: "remote" from a "(Remote)" card was rejected as not on the signed-out page).
     grounding_text = '\n'.join([page_text, *(value for value in (location, workplace) if value)])
-    subject = f"job {candidate.get('job_id')} {candidate.get('company')}"
+    subject = f"{candidate_reference(candidate)} {candidate.get('company')}"
     results = await asyncio.gather(*(ask_field(f, page_text, facts, stage_stats) for f in GATE_FIELDS),
                                    return_exceptions=True)
     answers = {}
@@ -274,6 +275,8 @@ async def ask_gate_fields(candidate: dict, extract: dict, page: JobPage, stage_s
                 '— treated as absent')
         answer.value = await map_value(answer)
         extract[field_name] = answer.value
+        # The passages this answer stands on, for the run log's quote-then-value lines (NFR Observability).
+        extract.setdefault('gate_quotes', {})[field_name] = list(answer.quotes) if not answer.rejected else []
         if field_name == 'relocation':
             # The grounded passage, shown with the warning (Build Deterministic Warnings).
             extract['relocation_quote'] = ' … '.join(answer.quotes) if answer.value else ''

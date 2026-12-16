@@ -46,7 +46,7 @@ def test_a_requested_job_with_no_trace_falls_back_to_a_rated_one(caplog):
     _trace(rated, 'origin', 'rating')
     with caplog.at_level(logging.WARNING):
         assert job_audit.choose_job([rated], '999', seed=0) is rated
-    assert any('job 999 was not evaluated' in r.message for r in caplog.records)
+    assert any('linkedin:999 was not evaluated' in r.message for r in caplog.records)
 
 
 def test_the_audit_file_name_carries_id_company_title_and_run_start():

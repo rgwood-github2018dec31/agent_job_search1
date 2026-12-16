@@ -50,6 +50,7 @@ from agentic_job_search.config import (
     PAGE_FETCH_RETRYABLE_MARKER,
     PAGE_FETCH_TIMEOUT_SECONDS,
 )
+from agentic_job_search.job_reference import candidate_reference
 from agentic_job_search.linkedin_page import (
     _COMPANY_SLUG_RE,
     CompanyAbout,
@@ -82,6 +83,8 @@ _HEADER_LINES = 8
 _COMPANY_HOMEPAGE_RE = re.compile(r'^-\s*Homepage:\s*(?P<site>\S+)\s*$', re.MULTILINE)
 _COMPANY_LINKEDIN_RE = re.compile(r'^-\s*LinkedIn:\s*(?P<url>\S+)\s*$', re.MULTILINE)
 _COMPANY_NAME_RE = re.compile(r'^#\s+(?P<name>.+?)\s*$', re.MULTILINE)
+# The tool server's own reason in a failed fetch: "... (status='incomplete', error='Exa returned no content for this URL.')".
+_FETCH_ERROR_REASON_RE = re.compile(r"error='(?P<reason>[^']+)'")
 
 
 class ExaPageError(RuntimeError):
@@ -90,7 +93,14 @@ class ExaPageError(RuntimeError):
 
 class ExaPageNotReadyError(ExaPageError):
     '''Exa had no content for the page yet (status 'incomplete') on every attempt allowed: a later
-    fetch usually gets it, so the read-ahead parks the job rather than failing it.'''
+    fetch usually gets it, so the read-ahead parks the job rather than failing it.
+
+    `reason` is the fetch's own error text ("Exa returned no content for this URL."), for a log line
+    that waits; the message keeps the whole reply, for the line that gives up.'''
+
+    def __init__(self, message: str, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -132,9 +142,12 @@ async def fetch_page(url: str, what: str, stage_stats: dict | None, attempts: in
                         f'asking again in {PAGE_FETCH_RETRY_DELAY_SECONDS}s')
             await asyncio.sleep(PAGE_FETCH_RETRY_DELAY_SECONDS)
             continue
-        error_class = ExaPageNotReadyError if not_ready else ExaPageError
-        raise error_class(f'{what}: web_fetch {url} via {MODEL_NAME_PAGE_FETCH}/{PAGE_FETCH_ENGINE} failed '
-                          f'(attempt {attempt} of {attempts}): {quote_for_error(raw, "web_fetch failure reply")!r}')
+        message = (f'{what}: web_fetch {url} via {MODEL_NAME_PAGE_FETCH}/{PAGE_FETCH_ENGINE} failed '
+                   f'(attempt {attempt} of {attempts}): {quote_for_error(raw, "web_fetch failure reply")!r}')
+        if not_ready:
+            reason_match = _FETCH_ERROR_REASON_RE.search(error)
+            raise ExaPageNotReadyError(message, reason_match.group('reason') if reason_match else PAGE_FETCH_RETRYABLE_MARKER)
+        raise ExaPageError(message)
     content = data.get('content')
     if not isinstance(content, str) or not content.strip():
         raise ExaPageError(f'{what}: web_fetch {url} returned no content: {quote_for_error(raw, "web_fetch reply")!r}')
@@ -158,7 +171,7 @@ def record_fetch(fetch: ExaFetch, prefetched: bool) -> None:
 
 async def fetch_job_page(candidate: dict, stage_stats: dict | None, attempts: int = PAGE_FETCH_ATTEMPTS) -> ExaFetch:
     '''The job page's fetch alone: what JobPagePrefetcher reads ahead, for read_job_page_exa to parse.'''
-    return await fetch_page(str(candidate['url']), f"job {candidate.get('job_id') or ''}", stage_stats, attempts)
+    return await fetch_page(str(candidate['url']), candidate_reference(candidate), stage_stats, attempts)
 
 
 def without_page_links(content: str) -> str:
@@ -283,7 +296,7 @@ async def read_job_page_exa(candidate: dict, stage_stats: dict | None = None,
     try:
         header = job_header(str(data.get('title') or ''), content, str(candidate.get('company') or ''))
     except ExaPageError as ex:
-        raise ExaPageError(f'job {job_id}: {url} ({len(content):,} chars) is not a readable job page: {ex}; '
+        raise ExaPageError(f'{candidate_reference(candidate)}: {url} ({len(content):,} chars) is not a readable job page: {ex}; '
                            f'content: {quote_for_error(content, "Exa job page content")!r}') from ex
     if (workplace := card_workplace(str(candidate.get('snippet') or ''))):
         header.workplace = workplace   # from the search card: the public page has no badge
@@ -302,7 +315,7 @@ async def read_job_page_exa(candidate: dict, stage_stats: dict | None = None,
     markdown = minimal_archive.to_markdown(main)
     tools_generic.save_raw_posting(candidate, markdown, SOURCE_EXA, len(markdown))
     await minimal_archive.save_minimal_archive(doc, html_path, archive_meta, [])
-    logger.debug(f'Job page {job_id} (Exa): {len(content):,} chars fetched → {len(text):,} chars of text')
+    logger.debug(f'Job page {candidate_reference(candidate)} (Exa): {len(content):,} chars fetched → {len(text):,} chars of text')
     return JobPage(text=text, source=SOURCE_EXA, company_slug=job_company_slug(content),
                    listed_location=header.location, header=header, posting_company=company,
                    dom_chars=len(content), removed_chars=len(content) - len(text), markdown=markdown)

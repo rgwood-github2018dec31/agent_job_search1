@@ -48,6 +48,7 @@ from agentic_job_search.agent import EXTRACT_CITED_FIELDS
 from agentic_job_search.config import OPENROUTER_MODEL_NAME_DEEPSEEK_V41_FLASH
 from agentic_job_search.extract_openrouter import EXTRACT_PROPERTIES
 from agentic_job_search.gate_fields import READING_RULES, SYSTEM
+from agentic_job_search.job_reference import job_reference
 from agentic_job_search.linkedin_page import header_card
 from agentic_job_search.triage import chat_openrouter, extract_json_object
 from local_field_probe import OPENROUTER_ATTEMPTS, OPENROUTER_MODEL_NAME_GLM, header_facts
@@ -201,7 +202,7 @@ def report(pages: list[dict]) -> list[str]:
               '(DeepSeek extractions taken from the reference, not paid again).', '',
               f'## Final values that still changed between runs ({len(changed)})', '']
     for page, field in changed:
-        lines.append(f"- {field}, job {page['job_id']}, {page['facts']}")
+        lines.append(f"- {field}, {job_reference(None, page['job_id'])}, {page['facts']}")
         for i, r in enumerate(page['runs'], start=1):
             a = r['arbitrated'].get(field)
             how = ('agreed' if field not in r['arbitrated'] else 'per-field call failed' if a is None

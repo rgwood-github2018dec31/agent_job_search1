@@ -14,6 +14,7 @@ import logging
 
 from agentic_job_search import evidence, job_trace
 from agentic_job_search.config import MODEL_NAME_POSTING_AGE, POSTING_AGE_HEADER_MAX_CHARS, POSTING_AGE_TEMPERATURE
+from agentic_job_search.job_reference import candidate_reference
 from agentic_job_search.linkedin_page import posted_age_from_text
 from agentic_job_search.triage import UnusableToolCallError, chat_openrouter_tool
 
@@ -48,7 +49,7 @@ def question(header_text: str) -> str:
 
 async def ask_posting_age(candidate: dict, page_text: str, stage_stats: dict) -> str:
     '''The posting age the page header states, as code read it from a verified quote, or ''.'''
-    subject = f"job {candidate.get('job_id')} {candidate.get('company')}"
+    subject = f"{candidate_reference(candidate)} {candidate.get('company')}"
     # The header region by design, not a cap on content: the age sits in the header (posting_age_uncertain
     # looks only there too), and the question tells the model the rest is not shown.
     header_text = (page_text or '')[:POSTING_AGE_HEADER_MAX_CHARS]

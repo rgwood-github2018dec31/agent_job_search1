@@ -64,6 +64,7 @@ from agentic_job_search import job_path  # noqa: E402
 from agentic_job_search import job_trace as T  # noqa: E402
 from agentic_job_search import linkedin_page as LP  # noqa: E402
 from agentic_job_search import tools_generic as TG  # noqa: E402
+from agentic_job_search.job_reference import job_reference  # noqa: E402
 from bs4 import BeautifulSoup  # noqa: E402
 from job_path_drawing import path_flowables  # noqa: E402
 
@@ -245,7 +246,7 @@ def search_that_surfaced(log_path: Path | None, job_id: str) -> str:
         return ''
     lines = log_path.read_text(encoding='utf-8', errors='replace').splitlines()
     queued = next((i for i, ln in enumerate(lines)
-                   if 'record_listings:' in ln and 'queued linkedin=' in ln and job_id in ln), None)
+                   if 'record_listings:' in ln and QUEUED_NEEDLE in ln and job_id in ln), None)
     if queued is None:
         return ''
     for i in range(queued - 1, -1, -1):
@@ -257,11 +258,30 @@ def search_that_surfaced(log_path: Path | None, job_id: str) -> str:
 LOG_LINE_HEAD_CHARS = 80   # how much of a skipped line the warning quotes
 
 
-def log_lines_about(log_path: Path | None, needle: str) -> list[str]:
+def log_lines_about(log_path: Path | None, needle: str | tuple[str, ...]) -> list[str]:
+    '''The log's lines containing `needle`, or any one of several needles.'''
+    needles = (needle,) if isinstance(needle, str) else needle
     if not log_path or not log_path.exists():
         return []
     return [ln.rstrip('\n') for ln in log_path.read_text(encoding='utf-8', errors='replace').splitlines()
-            if needle in ln]
+            if any(n in ln for n in needles)]
+
+
+# The run log's lines for one job's extract since 2026-12-16 (NFR Observability); one `Extract signal: job <id>` line before.
+EXTRACT_LINE_KINDS = ('Extract signal', 'Location', 'Relocation', 'Residency scope', 'Salary')
+
+
+def extract_line_needles(job_id: str) -> tuple[str, ...]:
+    return (*(f'{kind}: {job_reference(None, job_id)}:' for kind in EXTRACT_LINE_KINDS), f'Extract signal: job {job_id}')
+
+
+# record_listings' queued ids: `queued linkedin:1,2` since 2026-12-16, `queued linkedin=1,2` before.
+QUEUED_NEEDLE = 'queued linkedin'
+
+
+def job_line_needles(job_id: str) -> tuple[str, ...]:
+    '''How a log line names this job: `linkedin:<id>:` since 2026-12-16 (Job Reference), `job <id>:` before.'''
+    return (f'{job_reference(None, job_id)}:', f'job {job_id}:')
 
 
 logger = logging.getLogger(__name__)
@@ -931,7 +951,7 @@ def build(job_id: str, run_date: str, out: Path, trace: Path | None = None) -> P
 
     md = saved.read_text(encoding='utf-8') if saved else ''
     head = md.split('\n\n', 1)[0]
-    title = re.sub(r'^#\s*', '', head.splitlines()[0]) if md else f'job {job_id}'
+    title = re.sub(r'^#\s*', '', head.splitlines()[0]) if md else job_reference(None, job_id)
     company = group_or(r'^Company:\s*(.+)$', md)
     url = group_or(r'^URL:\s*(.+)$', md)
     rating = group_or(r'rating (\d)/5', title)
@@ -997,7 +1017,7 @@ def build(job_id: str, run_date: str, out: Path, trace: Path | None = None) -> P
 
     # 2. Stage 1b
     story += [Spacer(1, 3 * mm), h1('2. Stage 1b — the search it came from'), rule()]
-    queue_line = next((ln for ln in log_lines_about(log_path, 'queued linkedin=') if job_id in ln), '')
+    queue_line = next((ln for ln in log_lines_about(log_path, QUEUED_NEEDLE) if job_id in ln), '')
     surfacing = search_that_surfaced(log_path, job_id)
     if surfacing:
         # '... Stage 1b: "Agentic AI Engineer" / European Union — harvested 25 listing(s)'
@@ -1043,8 +1063,8 @@ def build(job_id: str, run_date: str, out: Path, trace: Path | None = None) -> P
     story += [PageBreak(), h1('5. The extraction'), rule()]
     story += [label('VERBATIM — the extractor instructions (PAGE_EXTRACTOR_INSTRUCTIONS)'),
               verbatim(A.PAGE_EXTRACTOR_INSTRUCTIONS)]
-    story += [label('VERBATIM — the extract signal line from the run log'),
-              verbatim('\n'.join(log_lines_about(log_path, f'Extract signal: job {job_id}')) or '(not found)')]
+    story += [label('VERBATIM — the extract signal lines from the run log'),
+              verbatim('\n'.join(log_lines_about(log_path, extract_line_needles(job_id))) or '(not found)')]
     story += [label('VERBATIM — the extract text the rater read (from the Saved Job)'),
               verbatim(extract_text or '(none)')]
 
@@ -1054,7 +1074,7 @@ def build(job_id: str, run_date: str, out: Path, trace: Path | None = None) -> P
     # Since 2026-10-14 the pay note rides on the job's Rating line (`; pay: …`); older logs carry
     # a `Pay display:` line of its own.
     pay_lines = (log_lines_about(log_path, f'Pay display: job {job_id}')
-                 or [ln for ln in log_lines_about(log_path, f'job {job_id}:') if 'Rating [' in ln and '; pay: ' in ln])
+                 or [ln for ln in log_lines_about(log_path, job_line_needles(job_id)) if 'Rating [' in ln and '; pay: ' in ln])
     story += [label('VERBATIM — the pay-display log line'),
               verbatim('\n'.join(pay_lines) or '(not found)')]
     story += [note('A model estimate is shown on the notification labelled as such, and reaches no '
@@ -1062,10 +1082,10 @@ def build(job_id: str, run_date: str, out: Path, trace: Path | None = None) -> P
                    'extract text the rater reads.')]
 
     # 7. Rating
-    rating_lines = [ln for ln in log_lines_about(log_path, f'job {job_id}:') if 'Rating [' in ln]
+    rating_lines = [ln for ln in log_lines_about(log_path, job_line_needles(job_id)) if 'Rating [' in ln]
     story += [PageBreak(), h1('7. The rating'), rule()]
     if not rating_lines:
-        story += [note(f'No Rating line for job {job_id} in {log_path.name if log_path else "?"} — '
+        story += [note(f'No Rating line for {job_reference(None, job_id)} in {log_path.name if log_path else "?"} — '
                        f'the artifacts above and this log may be from different runs.')]
     story += [label('VERBATIM — the Rating line from the run log'),
               verbatim('\n'.join(rating_lines) or '(not found)')]

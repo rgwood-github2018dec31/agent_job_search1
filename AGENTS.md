@@ -180,6 +180,7 @@ src/agentic_job_search/
   posting_age.py                  # Read Posting Age: a cited model quote of the header's age when the strict regex is unsure
   gate_fields.py                  # Ask Gate Fields: relocation, residency_scope, language_requirement asked one per call, cited
   location_model.py               # Job Location (options, working/employment locations) and its eligibility decision; replay only until wired in
+  job_reference.py                # Job Reference: how a log line names a job, `linkedin:<id>[,<id>...]`
   job_trace.py                    # Job Trace: every step of one Stage 2 job, recorded via a ContextVar
   job_audit.py                    # Write Job Audit: choose one rated job per run, render its trace as a PDF
   job_path.py                     # Job Path: one Job Trace over a fixed map of Stage 2, exits read from its outcome step
@@ -245,6 +246,7 @@ tests/
   test_job_audit.py               # Job choice, render failure, report rendering (with reportlab)
   test_search_coverage.py         # Alert email parsing, harvest stream, coverage buckets, replay choice, report
   test_job_path.py                # Job Path overlay, exits, aggregate (no reportlab)
+  test_job_reference.py           # Job Reference format; scan for old `job <id>` forms; quoted identity and Exa wait lines
   test_scraper_local.py           # Local scraper route: conversation translation, context guard, dispatch, no-record replay
   test_snapshot_prune_levels.py   # Prune Search Snapshot: what each level keeps, and that no card ref survives
 docs/

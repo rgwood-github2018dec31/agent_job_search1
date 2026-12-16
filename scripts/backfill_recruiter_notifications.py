@@ -21,6 +21,7 @@ from pathlib import Path
 
 from agentic_job_search import tools_generic as tools
 from agentic_job_search.config import RECRUITER_REPOST_WINDOW_DAYS
+from agentic_job_search.job_reference import candidate_reference
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +109,7 @@ def main() -> None:
     for record in records:
         logger.info(
             f"{record['notified']}  {record['candidate']['company']:<24} "
-            f"job {record['candidate']['job_id']}  {record['extract']['title']}"
+            f"{candidate_reference(record['candidate'])}  {record['extract']['title']}"
         )
 
     if not args.apply:

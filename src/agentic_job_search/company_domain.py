@@ -36,7 +36,7 @@ identities that the records and Search Organization (organization_search.py) com
 import logging
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
@@ -137,6 +137,9 @@ class CompanyIdentity:
     parent_domain: str = ''
     source: str = SOURCE_NONE
     affiliated: tuple[str, ...] = ()   # names on the LinkedIn page's "Affiliated pages", as written
+    # Where the values came from, for the log line (describe_quoted); not part of who the company is.
+    website: str = field(default='', compare=False)   # the About page's Website field as written
+    model_filled: tuple[str, ...] = field(default=(), compare=False)   # fields the model filled, the page silent
 
     def own_keys(self) -> set[str]:
         return _keys(self.name, self.domain)
@@ -151,6 +154,23 @@ class CompanyIdentity:
         parent = f', parent {self.parent_name or "?"} ({self.parent_domain or "?"})' if self.parent_keys() else ''
         affiliated = f', affiliated {", ".join(self.affiliated)}' if self.affiliated else ''
         return f'{self.name} ({self.domain or "no domain"}{parent}{affiliated}; {self.source})'
+
+    def describe_quoted(self) -> str:
+        '''The page's own words, then what they map to: `"Mozilla", "http://www.mozilla.org" -> mozilla.org`.
+
+        A value the model filled is marked `(model)` and has no quote: no document states it. The
+        affiliated pages are counted; describe() lists them (2026-12-16: 16 names made a 408-char line).
+        '''
+        if self.website and 'domain' not in self.model_filled:
+            own = f'"{self.name}", "{self.website}" -> {self.domain or "no domain"}'
+        else:
+            own = f'"{self.name}" -> {self.domain or "no domain"}' + (' (model)' if 'domain' in self.model_filled else '')
+        parent = ''
+        if self.parent_keys():
+            by_model = ', model' if {'parent_name', 'parent_domain'} & set(self.model_filled) else ''
+            parent = f'; parent {self.parent_name or "?"} ({self.parent_domain or "?"}{by_model})'
+        affiliated = f' ({len(self.affiliated)} affiliated)' if self.affiliated else ''
+        return f'{own}{parent}{affiliated}'
 
 
 def _keys(name: str, domain: str) -> set[str]:
@@ -210,6 +230,8 @@ def _identity_from_entry(name: str, entry: dict) -> CompanyIdentity:
         parent_domain=registrable_domain(str(entry.get('parent_domain') or '')),
         source=str(entry.get('source') or SOURCE_NONE),
         affiliated=tuple(str(name) for name in entry.get('affiliated') or () if name),
+        website=str(entry.get('website') or ''),
+        model_filled=tuple(str(field_name) for field_name in entry.get('model_filled') or ()),
     )
 
 

@@ -502,7 +502,7 @@ async def classify_location(text: str) -> dict[str, Any]:
     cache[key] = result
     _write_cache()
     _classified_by_model.add(key)
-    # DEBUG: Stage 2 names the new geography on the job's `Extract signal:` line.
+    # DEBUG: Stage 2 names the new geography on the job's `Location:` line, marked `(newly classified)`.
     logger.debug(
         f'Location classified: {text!r} -> countries={result["countries"]} '
         f'regions={result["regions"]} likely_spoken_languages={result["likely_spoken_languages"]!r} ({reply.describe()})'

@@ -96,10 +96,14 @@ SALARY_PERIODS = ('year', 'month', 'week', 'day', 'hour')
 
 # How a reading's currency was found: named in the text; taken from the posting's location (the
 # text named none, or a bare '$'/'kr' the location's currency is written with); or read by the
-# model from the text and the location when neither rule could decide.
+# model from the text and the location when neither rule could decide; or `converted`: ranges in
+# several currencies were put into `compensation.convert_to` by `widest_span`, so the reading's
+# currency is one no range is in (each range keeps its own; 2026-12-16, job 4499335765's USD and EUR
+# ranges were shown as CAD `stated`).
 CURRENCY_SOURCE_STATED = 'stated'
 CURRENCY_SOURCE_LOCATION = 'location'
 CURRENCY_SOURCE_LLM = 'llm'
+CURRENCY_SOURCE_CONVERTED = 'converted'
 
 # Currency symbols and codes, longest-first so 'CA$' wins over '$' and 'CAD' over 'CA'. A BARE '$'
 # is deliberately absent: it is genuinely ambiguous (USD, CAD, AUD, SGD...), so the text alone
@@ -641,10 +645,18 @@ def _with_location_currency(facts: dict[str, Any], location_currency: str) -> di
     return dict(facts, ranges=ranges, currency=currency, currency_source=CURRENCY_SOURCE_LOCATION)
 
 
+def range_currencies(facts: dict[str, Any]) -> list[str]:
+    """The currencies the reading's ranges are in, first-seen order, without repeats."""
+    return list(dict.fromkeys(r['currency'] for r in facts.get('ranges') or [] if r.get('currency')))
+
+
 def _currency_source_of(facts: dict[str, Any], source_text: str) -> str:
-    """'stated' when every range's currency is named in what the model read, else 'llm'."""
+    """'converted' when the span is in a currency no range is in; 'stated' when every range's
+    currency is named in what the model read; else 'llm'."""
     if not facts['currency']:
         return ''
+    if facts['ranges'] and facts['currency'] not in range_currencies(facts):
+        return CURRENCY_SOURCE_CONVERTED
     named = set(currencies_named(source_text))
     return CURRENCY_SOURCE_STATED if all(r['currency'] in named for r in facts['ranges']) else CURRENCY_SOURCE_LLM
 
@@ -755,7 +767,7 @@ async def resolve_salary(extract: dict, stage_stats: dict | None = None,
         'classified_on': date.today().isoformat(), 'model': model, 'provider': provider,
     }
     _write_cache()
-    # DEBUG: the job's `Extract signal:` line already carries `->kind=…` and `salary_source=llm`.
+    # DEBUG: the job's `Salary:` line already shows the reading and its source (llm).
     logger.debug(
         f'Salary classified: {text!r} -> kind={result["kind"]} minimum={result["minimum"]} '
         f'maximum={result["maximum"]} currency={result["currency"]!r} period={result["period"]!r} '
@@ -776,6 +788,8 @@ def _resolved_currency(result: dict[str, Any], source_text: str, sign: str, loca
         if len(filled['ranges']) > 1:
             span = widest_span(filled['ranges'], filled['text'])
             filled = dict(filled, **span)
+            if filled['currency'] not in range_currencies(filled):
+                filled['currency_source'] = CURRENCY_SOURCE_CONVERTED
         return filled
     logger.warning(f"Salary {result['text']!r}: currency unresolved — the text names none"
                    f"{f' (a bare {sign!r})' if sign else ''} and the location gives none "

@@ -160,7 +160,7 @@ async def test_a_title_that_is_not_a_job_page_is_an_error_with_the_content(fetch
 async def test_a_failed_fetch_names_the_request_and_carries_the_reply(fetched):
     replies, _ = fetched
     replies[JOB_URL] = json.dumps({'ok': False, 'error': 'the fetched page answered HTTP 404'})
-    with pytest.raises(lx.ExaPageError, match=r'job 4484344124: web_fetch .*4484344124.*HTTP 404'):
+    with pytest.raises(lx.ExaPageError, match=r'linkedin:4484344124: web_fetch .*4484344124.*HTTP 404'):
         await lx.read_job_page_exa(CANDIDATE)
 
 

@@ -17,6 +17,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from agentic_job_search.job_reference import job_reference
+
 logger = logging.getLogger(__name__)
 
 # Set on every step by JobTrace.add; a step's own data may not use them.
@@ -42,7 +44,7 @@ class JobTrace:
         Audit, which looks for `notification`, never showed a follow-up's message.
         '''
         if clash := STEP_KEYS & data.keys():
-            raise ValueError(f'Job trace for {self.site}/{self.job_id}: a {kind!r} step may not set '
+            raise ValueError(f'Job trace for {job_reference(self.site, self.job_id)}: a {kind!r} step may not set '
                              f'{sorted(clash)}, which the step itself sets')
         step = {'kind': kind, 'at': datetime.now().isoformat(timespec='milliseconds'),
                 'elapsed_s': round(time.monotonic() - self.started, 3), **data}
@@ -53,7 +55,7 @@ class JobTrace:
                 f.write(json.dumps(step, ensure_ascii=False, default=str) + '\n')
         except OSError as ex:
             # The in-memory copy still feeds this run's audit; only the on-disk copy is lost.
-            logger.warning(f'Job trace for {self.site}/{self.job_id}: could not append a {kind!r} step to '
+            logger.warning(f'Job trace for {job_reference(self.site, self.job_id)}: could not append a {kind!r} step to '
                            f'{self.path}: {type(ex).__name__}: {ex}')
 
 

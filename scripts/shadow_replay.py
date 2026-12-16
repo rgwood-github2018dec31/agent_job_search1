@@ -22,6 +22,7 @@ from pathlib import Path
 
 from agentic_job_search import shadow, triage
 from agentic_job_search.config import LLM_LOCAL_PURPOSE_SHADOW
+from agentic_job_search.job_reference import job_reference
 from utils_tools_n_agents_common.mcp_client import unwrap_exception
 
 logger = logging.getLogger('shadow_replay')
@@ -48,7 +49,7 @@ async def _answer(record: dict, model: str) -> dict:
     except Exception as ex:
         answered['shadow'] = {'model': model, 'error': unwrap_exception(ex)}
         answered['status'] = shadow.STATUS_SHADOW_ERROR
-        logger.warning(f"{model} failed on the {record['call_site']} call (job {record.get('job_id') or '-'}): "
+        logger.warning(f"{model} failed on the {record['call_site']} call ({job_reference(record.get('site'), record.get('job_id') or '-')}): "
                        f"{answered['shadow']['error']}")
     answered['shadow']['seconds'] = round(time.monotonic() - started, 2)
     answered['replayed_at'] = datetime.now().isoformat(timespec='seconds')
@@ -73,7 +74,7 @@ async def main() -> None:
         record = records[index]
         model = args.model or record['shadow']['model']
         records[index] = await _answer(record, model)
-        logger.info(f"[{done}/{len(todo)}] {record['call_site']} (job {record.get('job_id') or '-'}): "
+        logger.info(f"[{done}/{len(todo)}] {record['call_site']} ({job_reference(record.get('site'), record.get('job_id') or '-')}): "
                     f"{records[index]['status']} in {records[index]['shadow']['seconds']}s")
     with out.open('w', encoding='utf-8') as f:
         for record in records:

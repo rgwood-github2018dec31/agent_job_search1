@@ -38,6 +38,7 @@ from agentic_job_search.config import (
     SALARY_ESTIMATE_MAX_SPREAD_RATIO,
     SALARY_ESTIMATE_TEXT_MAX_CHARS,
 )
+from agentic_job_search.job_reference import candidate_reference
 from agentic_job_search.preferences import RUN_DIR
 from agentic_job_search.salary import SALARY_CURRENCIES, SALARY_PERIODS, salary_facts_of
 from agentic_job_search.text_budget import snippet, truncate_reported_middle
@@ -204,15 +205,15 @@ async def estimate_salary(
         ) if value
     )
     prompt = _PROMPT.format(header=header, retired=_RETIRED_NOTE, body=truncate_reported_middle(
-        body, SALARY_ESTIMATE_TEXT_MAX_CHARS, f'salary estimate input for job {key}'
+        body, SALARY_ESTIMATE_TEXT_MAX_CHARS, f'salary estimate input for {candidate_reference(candidate)}'
     ))
     try:
         reply = await chat_openrouter(prompt, model=MODEL_NAME_SALARY_ESTIMATE)
-        answer = reply.parse(what=f'salary estimate for job {key}')
-        result = reply.parse(_coerce, f'salary estimate for job {key}')
+        answer = reply.parse(what=f'salary estimate for {candidate_reference(candidate)}')
+        result = reply.parse(_coerce, f'salary estimate for {candidate_reference(candidate)}')
     except Exception as ex:
         logger.warning(
-            f"Salary estimate failed for job {key} ({candidate.get('company')} — "
+            f"Salary estimate failed for {candidate_reference(candidate)} ({candidate.get('company')} — "
             f"{candidate.get('title')}), showing none: {unwrap_exception(ex)}"
         )
         return None
@@ -222,7 +223,7 @@ async def estimate_salary(
     retired = str(answer.get('currency') or '').strip().upper()
     if retired in RETIRED_CURRENCIES:
         logger.warning(
-            f"Salary estimate for job {key} ({candidate.get('company')} — {candidate.get('title')}) "
+            f"Salary estimate for {candidate_reference(candidate)} ({candidate.get('company')} — {candidate.get('title')}) "
             f'was quoted in {retired}, withdrawn in favour of {RETIRED_CURRENCIES[retired]} — showing none'
         )
     cache[key] = {
@@ -235,7 +236,7 @@ async def estimate_salary(
     # The figure and its conversion are logged once, on the job's `Rating` line (`pay:`); the basis prose is
     # in the Saved Job. Cost is in cost_log.jsonl.
     logger.debug(
-        f"Salary estimated for job {key} ({candidate.get('company')} — {candidate.get('title')}) "
+        f"Salary estimated for {candidate_reference(candidate)} ({candidate.get('company')} — {candidate.get('title')}) "
         f'from the {input_source}: {result if result is not None else "cannot estimate"} ({reply.describe()})'
     )
     return _estimate_from_entry(cache[key], 'llm')

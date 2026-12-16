@@ -21,6 +21,7 @@ from datetime import datetime, timedelta
 from typing import Generic, TypeVar
 
 from agentic_job_search.config import JOB_PAGE_PREFETCH_POLL_SECONDS
+from agentic_job_search.job_reference import JOB_REFERENCE_DEFAULT_SITE, job_reference
 from agentic_job_search.linkedin_page import LinkedInBlockedError
 
 logger = logging.getLogger(__name__)
@@ -52,6 +53,7 @@ class JobPagePrefetcher(Generic[PageT]):
         self._candidates = candidates
         self._reader = reader
         self._label = label                              # names the reader in log lines and errors
+        self.site = JOB_REFERENCE_DEFAULT_SITE           # the job pages read are this source's
         self.concurrency = concurrency
         self._not_ready = not_ready
         self.retry_delays = tuple(retry_delays)
@@ -82,7 +84,7 @@ class JobPagePrefetcher(Generic[PageT]):
                   if fut.done() and not fut.cancelled() and job_id not in self._waiting]
         for job_id in unused:
             if (ex := self._results[job_id].exception()) is not None:
-                logger.info(f'{self._label} prefetch: job {job_id} was never reached in Stage 2; its read had '
+                logger.info(f'{self._label} prefetch: {job_reference(self.site, job_id)} was never reached in Stage 2; its read had '
                             f'failed: {type(ex).__name__}: {ex}')
         if unused:
             logger.info(f'{self._label} prefetch: {len(unused)} page(s) read but never reached in Stage 2')
@@ -112,7 +114,7 @@ class JobPagePrefetcher(Generic[PageT]):
             while len(self._in_flight) < self.concurrency and (candidate := self._next()) is not None:
                 job_id = str(candidate.get('job_id'))
                 self._reading.add(job_id)
-                task = asyncio.create_task(self._read(job_id, candidate), name=f'{self._label} read of job {job_id}')
+                task = asyncio.create_task(self._read(job_id, candidate), name=f'{self._label} read of {job_reference(self.site, job_id)}')
                 self._in_flight.add(task)
                 task.add_done_callback(self._in_flight.discard)
             if self._in_flight:
@@ -142,7 +144,7 @@ class JobPagePrefetcher(Generic[PageT]):
         else:
             if self._retries.get(job_id):
                 self._served_after_park += 1
-                logger.info(f'{self._label} prefetch: job {job_id} served after {self._retries[job_id]} wait(s)')
+                logger.info(f'{self._label} prefetch: {job_reference(self.site, job_id)} served after {self._retries[job_id]} wait(s)')
             else:
                 self._served_first += 1
             future.set_result(page)
@@ -155,9 +157,12 @@ class JobPagePrefetcher(Generic[PageT]):
         self._retries[job_id] = retries + 1
         self._parked[job_id] = datetime.now() + timedelta(seconds=delay)
         self._reading.discard(job_id)
-        logger.info(f'{self._label} prefetch: job {job_id} not ready (wait {retries + 1} of '
-                    f'{len(self.retry_delays)}), asked again after {self._parked[job_id]:%H:%M:%S}: '
-                    f'{type(ex).__name__}: {ex}')
+        # The short reason when the reader gives one (2026-12-16: the whole OpenRouter reply made this a
+        # 3,000-char INFO line, six times a run). The whole reply is logged if the job is never ready: Stage 2
+        # warns with it when it reaches the job.
+        reason = getattr(ex, 'reason', None) or f'{type(ex).__name__}: {ex}'
+        logger.info(f'{self._label} prefetch: {job_reference(self.site, job_id)} not ready (wait {retries + 1} of '
+                    f'{len(self.retry_delays)}), again after {self._parked[job_id]:%H:%M:%S}: {reason}')
 
     async def page(self, candidate: dict) -> PageT:
         '''The job's page, waiting for it to be read if it has not been yet. Raises the read's exception.'''
@@ -170,17 +175,17 @@ class JobPagePrefetcher(Generic[PageT]):
         try:
             if not future.done():
                 if self._blocked is not None:
-                    raise LinkedInBlockedError(f'job {job_id} not read: {self._label} reading stopped earlier '
+                    raise LinkedInBlockedError(f'{job_reference(self.site, job_id)} not read: {self._label} reading stopped earlier '
                                                f'this run ({self._blocked})')
                 if self._task is None or self._task.done():
-                    raise RuntimeError(f'job {job_id}: the {self._label} prefetch is not running '
+                    raise RuntimeError(f'{job_reference(self.site, job_id)}: the {self._label} prefetch is not running '
                                        f'({self._task_state()})')
                 await asyncio.wait({future, self._task}, return_when=asyncio.FIRST_COMPLETED)
                 if not future.done():
                     if self._blocked is not None:
-                        raise LinkedInBlockedError(f'job {job_id} not read: {self._label} reading stopped '
+                        raise LinkedInBlockedError(f'{job_reference(self.site, job_id)} not read: {self._label} reading stopped '
                                                    f'({self._blocked})')
-                    raise RuntimeError(f'job {job_id}: the {self._label} prefetch ended before reading it '
+                    raise RuntimeError(f'{job_reference(self.site, job_id)}: the {self._label} prefetch ended before reading it '
                                        f'({self._task_state()})')
             return future.result()
         finally:

@@ -73,6 +73,7 @@ from agentic_job_search.config import (
     WAYBACK_REFUSAL_STATUSES,
     WAYBACK_TIMESTAMP_FORMAT,
 )
+from agentic_job_search.job_reference import job_reference
 from agentic_job_search.linkedin_page import (
     _COMPANY_SLUG_RE,
     BLOCKED_PAGE_SUFFIX,
@@ -94,6 +95,9 @@ from agentic_job_search.salary import mentions_pay
 from agentic_job_search.text_budget import snippet
 
 logger = logging.getLogger(__name__)
+
+# Every page this module reads is a LinkedIn page.
+SIGNED_OUT_SITE = 'linkedin'
 
 SOURCE_SIGNED_OUT = 'signed_out'   # JobPage.source on this path
 _TITLE_SELECTOR = '.top-card-layout__title'
@@ -262,9 +266,9 @@ def reading_document(header: HeaderCard, criteria: dict[str, str], description: 
 
 
 def _fetch_job(url: str, job_id: str) -> tuple[str, str]:
-    resp = _get(url, f'job {job_id}')
+    resp = _get(url, f'{job_reference(SIGNED_OUT_SITE, job_id)}')
     if _redirected_to_login(resp):
-        raise LinkedInBlockedError(f'job {job_id}: GET {url} was redirected to {resp.url}: LinkedIn wants a '
+        raise LinkedInBlockedError(f'{job_reference(SIGNED_OUT_SITE, job_id)}: GET {url} was redirected to {resp.url}: LinkedIn wants a '
                                    'signed-in visitor for a public job page')
     return resp.text, resp.url
 
@@ -273,10 +277,10 @@ async def read_job_company_slug_signed_out(url: str, job_id: str) -> str:
     '''The company slug a public job page links to, from one paced cookie-free GET ('' when the page
     links none). Raises LinkedInBlockedError on a challenge or a login redirect, SignedOutPageError
     on any other failure.'''
-    await pacer.wait(f'job page {job_id} (company link)')
+    await pacer.wait(f'job page {job_reference(SIGNED_OUT_SITE, job_id)} (company link)')
     html, final_url = await asyncio.to_thread(_fetch_job, url, job_id)
     soup = BeautifulSoup(html, 'lxml')
-    _raise_if_challenge(soup, final_url, f'job {job_id}', html)
+    _raise_if_challenge(soup, final_url, f'{job_reference(SIGNED_OUT_SITE, job_id)}', html)
     return signed_out_company_slug(soup)
 
 
@@ -284,7 +288,7 @@ async def read_job_page_signed_out(candidate: dict) -> JobPage:
     '''Fetch the public job page and return what the extractor reads, archived like the browser path.'''
     job_id = str(candidate.get('job_id') or '')
     url = str(candidate['url'])
-    await pacer.wait(f'job page {job_id}')
+    await pacer.wait(f'job page {job_reference(SIGNED_OUT_SITE, job_id)}')
     html, final_url = await asyncio.to_thread(_fetch_job, url, job_id)
     soup = BeautifulSoup(html, 'lxml')
     description = soup.select_one(_DESCRIPTION_SELECTOR)
@@ -293,8 +297,8 @@ async def read_job_page_signed_out(candidate: dict) -> JobPage:
         if description is None:
             raise SignedOutPageError(f'no {_DESCRIPTION_SELECTOR} on the page')
     except SignedOutPageError as ex:
-        _raise_if_challenge(soup, url, f'job {job_id}', html)
-        raise SignedOutPageError(f'job {job_id}: {url} ({final_url}, {len(html):,} chars) is not a readable public '
+        _raise_if_challenge(soup, url, f'{job_reference(SIGNED_OUT_SITE, job_id)}', html)
+        raise SignedOutPageError(f'{job_reference(SIGNED_OUT_SITE, job_id)}: {url} ({final_url}, {len(html):,} chars) is not a readable public '
                              f'job page: {ex}') from ex
     if not header.workplace and (workplace := card_workplace(str(candidate.get('snippet') or ''))):
         header.workplace = workplace   # from the search card: the public page has no badge
@@ -315,7 +319,7 @@ async def read_job_page_signed_out(candidate: dict) -> JobPage:
     markdown = minimal_archive.to_markdown(main)
     tools_generic.save_raw_posting(candidate, markdown, SOURCE_SIGNED_OUT, len(markdown))
     await minimal_archive.save_minimal_archive(doc, html_path, archive_meta, [])
-    logger.debug(f'Job page {job_id} (signed out): {len(html):,} chars → {len(text):,} chars of text; '
+    logger.debug(f'Job page {job_reference(SIGNED_OUT_SITE, job_id)} (signed out): {len(html):,} chars → {len(text):,} chars of text; '
                  f'assets {asset_counts}')
     return JobPage(text=text, source=SOURCE_SIGNED_OUT, company_slug=company_slug, listed_location=header.location,
                    header=header, posting_company=company, dom_chars=len(html),

@@ -61,6 +61,7 @@ from agentic_job_search.config import (
 )
 from agentic_job_search.gate_fields import NOT_KNOWN, SYSTEM, output_schema, question
 from agentic_job_search.gate_fields import header_facts as gate_header_facts
+from agentic_job_search.job_reference import job_reference
 from agentic_job_search.linkedin_page import header_card
 from agentic_job_search.triage import chat_openrouter, extract_json_object
 from replay_evidence import RUN_DIR, inputs_from_html, pinned
@@ -231,7 +232,7 @@ def report(results: list[dict], reference: dict[str, list[dict]], models: list[s
             lines += [f'- {q!r} -> {passage!r}' for q, passage in tried]
         lines += ['', f'### {model}: agrees with itself, not with the extractor ({len(disagreements)})', '']
         for field, page, run, ref in disagreements:
-            lines.append(f"- {field}, job {page['job_id']} ({page['path']}): {run['value'][:VALUE_SHOWN_MAX_CHARS]!r} "
+            lines.append(f"- {field}, {job_reference(None, page['job_id'])} ({page['path']}): {run['value'][:VALUE_SHOWN_MAX_CHARS]!r} "
                          f"quoting {run['quote'][:VALUE_SHOWN_MAX_CHARS]!r} because {run['reason']!r}; "
                          f"extractor {str(ref or '')[:VALUE_SHOWN_MAX_CHARS]!r}")
     if len(models) > 1:
@@ -252,7 +253,7 @@ def report_across_models(results: list[dict], models: list[str]) -> list[str]:
                 differ.append((page, firsts))
         lines += [f'### {field}: models differ on {len(differ)} of {len(results)} pages', '']
         for page, firsts in differ:
-            lines.append(f"- job {page['job_id']}, {page.get('facts', '')}")
+            lines.append(f"- {job_reference(None, page['job_id'])}, {page.get('facts', '')}")
             for model, run in firsts.items():
                 rejected = f" (said {run['raw_value']!r}; citation rejected)" if run['rejected'] else ''
                 lines.append(f"  - {model}: {run['value']!r}{rejected}, "

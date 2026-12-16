@@ -28,6 +28,7 @@ from agentic_job_search.config import (
     ROLE_LANGUAGES_ESTIMATE_TEMPERATURE,
     ROLE_LANGUAGES_ESTIMATE_TEXT_MAX_CHARS,
 )
+from agentic_job_search.job_reference import candidate_reference
 from agentic_job_search.location import language_shares
 from agentic_job_search.preferences import RUN_DIR
 from agentic_job_search.text_budget import truncate_reported_middle
@@ -195,7 +196,7 @@ async def estimate_role_languages(candidate: dict, extract: dict, page_text: str
                                   stage_stats: dict) -> RoleLanguagesEstimate:
     '''The team's languages for this job, from the cache or one cited call. Never raises: a failure is
     returned as STATUS_FAILED, logged with every attempt's reason.'''
-    subject = f"job {candidate.get('job_id')} {candidate.get('company')}"
+    subject = f"{candidate_reference(candidate)} {candidate.get('company')}"
     key = cache_key(candidate)
     cache = _load_cache()
     cached = cache.get(key)

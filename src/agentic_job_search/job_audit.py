@@ -16,6 +16,7 @@ from pathlib import Path
 from agentic_job_search import job_trace
 from agentic_job_search import tools_generic as tools_module
 from agentic_job_search.config import JOB_AUDIT_RENDER_TIMEOUT_SECONDS
+from agentic_job_search.job_reference import candidate_reference, job_reference
 from agentic_job_search.text_budget import quote_for_error
 
 logger = logging.getLogger(__name__)
@@ -43,7 +44,7 @@ def choose_job(candidates: list[dict], requested_job_id: str | None, seed: int) 
     if requested_job_id:
         match = next((c for c in candidates if str(c.get('job_id')) == requested_job_id), None)
         if match is None or find_trace(match) is None:
-            logger.warning(f'Job audit: job {requested_job_id} was not evaluated this run, so it has no '
+            logger.warning(f'Job audit: {job_reference(None, requested_job_id)} was not evaluated this run, so it has no '
                            f'Job Trace; choosing a rated job at random instead')
         else:
             return match
@@ -52,7 +53,7 @@ def choose_job(candidates: list[dict], requested_job_id: str | None, seed: int) 
         logger.info('Job audit: no job reached the rater this run; nothing to audit')
         return None
     chosen = random.Random(seed).choice(rated)
-    logger.info(f"Job audit: chose job {chosen['job_id']} ({chosen['company']}) from {len(rated)} rated "
+    logger.info(f"Job audit: chose {candidate_reference(chosen)} ({chosen['company']}) from {len(rated)} rated "
                 f'job(s), seed {seed}')
     return chosen
 
@@ -105,5 +106,5 @@ async def render(candidate: dict, run_started: datetime) -> Path | None:
             f'stdout: {quote_for_error(stdout.decode(errors="replace"), "job audit render stdout")!r}; '
             f'stderr: {quote_for_error(stderr.decode(errors="replace"), "job audit render stderr")!r}')
         return None
-    logger.info(f"Job audit for job {candidate['job_id']} ({candidate['company']}): {out}")
+    logger.info(f"Job audit for {candidate_reference(candidate)} ({candidate['company']}): {out}")
     return out

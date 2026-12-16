@@ -24,6 +24,7 @@ from agentic_job_search.config import (
     MINIMAL_ARCHIVE_PDF_TIMEOUT_SECONDS,
     PLAYWRIGHT_HEADLESS_SHELL_GLOB,
 )
+from agentic_job_search.job_reference import job_reference
 
 logger = logging.getLogger(__name__)
 
@@ -196,14 +197,14 @@ async def save_minimal_archive(soup: BeautifulSoup, full_html_path: Path, meta: 
     job = meta.get('job_id', '')
     main = soup.find('main') or soup.body
     if main is None:
-        logger.warning(f'Job page {job}: no <main> or <body> to archive minimally — skipped')
+        logger.warning(f'Job page {job_reference(meta.get("site"), job)}: no <main> or <body> to archive minimally — skipped')
         return None, None
     try:
         dropped = minimise(main)
         html_path.parent.mkdir(parents=True, exist_ok=True)
         html_path.write_text(page_html(main, meta, removed + dropped), encoding='utf-8')
     except (OSError, ValueError) as ex:
-        logger.warning(f'Job page {job}: minimal archive {html_path} not written: {type(ex).__name__}: {ex}')
+        logger.warning(f'Job page {job_reference(meta.get("site"), job)}: minimal archive {html_path} not written: {type(ex).__name__}: {ex}')
         return None, None
     global _missing_shell_reported
     shell = headless_shell()
@@ -211,12 +212,12 @@ async def save_minimal_archive(soup: BeautifulSoup, full_html_path: Path, meta: 
         if _missing_shell_reported:
             return html_path, None
         _missing_shell_reported = True
-        logger.warning(f'Job page {job}: no {PLAYWRIGHT_HEADLESS_SHELL_GLOB} under PLAYWRIGHT_BROWSERS_PATH or '
+        logger.warning(f'Job page {job_reference(meta.get("site"), job)}: no {PLAYWRIGHT_HEADLESS_SHELL_GLOB} under PLAYWRIGHT_BROWSERS_PATH or '
                        f'{_PLAYWRIGHT_DEFAULT_CACHE} — no PDFs this run (`npx playwright install chromium-headless-shell`)')
         return html_path, None
     try:
         await asyncio.to_thread(render_pdf, shell, html_path, pdf_path)
     except RuntimeError as ex:
-        logger.warning(f'Job page {job}: {ex} — the minimal HTML is kept without a PDF')
+        logger.warning(f'Job page {job_reference(meta.get("site"), job)}: {ex} — the minimal HTML is kept without a PDF')
         return html_path, None
     return html_path, pdf_path

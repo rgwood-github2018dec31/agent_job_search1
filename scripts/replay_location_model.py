@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 sys.path.insert(0, str(Path(__file__).parent))
 
 from agentic_job_search import location_model
+from agentic_job_search.job_reference import job_reference
 from agentic_job_search.linkedin_page import header_card
 from replay_evidence import RUN_DIR, load_capture
 
@@ -89,7 +90,7 @@ def header_of(path: Path, body: str) -> tuple[str, str]:
 async def replay_one(job_id: str, path: Path, profile, repeat: int, gate: asyncio.Semaphore) -> dict:
     front, body = load_capture(path)
     location, workplace = header_of(path, body)
-    subject = f"job {job_id} {front.get('company') or ''}"
+    subject = f"{job_reference(front.get('site'), job_id)} {front.get('company') or ''}"
     runs = []
     async with gate:
         for _ in range(repeat):
