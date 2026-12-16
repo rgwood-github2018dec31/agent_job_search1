@@ -43,3 +43,27 @@ flag (the user's choice), so the command is the plain one:
 - Revert `config.MODEL_NAME_SCRAPER` to `MODEL_NAME_SCRAPER_LOCAL_QWEN4` and drop the TEMPORARY comment above it.
 - Compare Stage 1b minutes, cost and `Stage 1b yield` lines with run-2026-12-15_122057 (qwen4) and
   run-2026-12-11_155525 (DeepSeek), and remove this entry.
+
+## 3. A remote and a local model option per task, chosen per run; logged at start (queued 2026-12-16)
+
+The user's choice (2026-12-16): every task has a remote option and a local option, and a run-scoped switch
+picks one per task, with no automatic cross-over between them. Every run logs at start which model each task
+uses. Waiting until no other session is editing `agent.py`: this touches about 100 call sites.
+
+### Steps
+
+- `config.py`: `ModelOptions(remote, local, default)` per task in `MODEL_OPTIONS`. Remote = today's model;
+  local = the run's one local model (`MODEL_NAME_SCRAPER_LOCAL_QWEN4`), except OCR (vision, `MODEL_NAME_LOCAL_OCR`),
+  whose remote vision option is still to be chosen (`tools-llm-catalog-n-compare.choose_model`). Defaults equal
+  today's choices.
+- `model_for(task)` read at call time; call sites and `model: str = MODEL_NAME_*` defaults move to it.
+- `chat_openrouter` / `chat_openrouter_tool` become route-aware: an Ollama id goes to `tools_llm_local`, a forced
+  function call asked as JSON in text (`shadow.as_text_request` already does this). The Haiku `sdk_query` sites
+  get the same branch.
+- CLI `--local TASK[,…|all]` / `--remote TASK[,…|all]`; a local side runs `preflight_local_model` once per model.
+- `model_roles.py`, `log_model_roles()`: called in `main()` after the switches, before the mode branch. One line
+  per task: the chosen model and route, the other option, and `(switched)` when it is not the default.
+- Tests: both sides per task route as labelled; `--local all` flips every task; every `MODEL_NAME_*` maps to a
+  task or a reasoned `NOT_A_TASK` entry; `chat_model` dispatch per side (mocked).
+- Docs: requirements.md use cases **Choose Model Per Task** and **Log Models In Use**; architecture.md routing;
+  AGENTS.md commands and file structure.
