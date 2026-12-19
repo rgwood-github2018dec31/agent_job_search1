@@ -257,7 +257,7 @@ LOCAL_ROUTE = 'ollama'
 # The provider a local reply names, as an OpenRouter reply names its endpoint's provider.
 LOCAL_PROVIDER = _config.LLM_LOCAL_PROVIDER
 # Names that route 'ollama' but reach the mlx sidecar, which has no tool calling (tools_llm_local refuses).
-_SIDECAR_PREFIXES = ('mlx-lm-server:', 'mtplx:')
+_SIDECAR_PREFIXES = ('mlx-lm-server:',)
 
 
 class ScraperContextOverflowError(RuntimeError):
