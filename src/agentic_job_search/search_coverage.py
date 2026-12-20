@@ -337,7 +337,10 @@ def parse_harvest_stream(lines: Iterable[str]) -> HarvestResult:
             saw_result_event = True
             result.cost_usd = float(event.get('total_cost_usd') or 0.0)
             if event.get('subtype') != 'success' or event.get('is_error'):
-                result.problems.append(f'harvest session ended with {event.get("subtype")!r}: '
+                # The cause ("Failed to authenticate: ...") sits in `result`, at the end of the event: lead
+                # with it so a report cut to a message limit still shows it.
+                result.problems.append(f'harvest session failed ({event.get("terminal_reason")}, subtype '
+                                       f'{event.get("subtype")!r}): {event.get("result")}; full result event: '
                                        f'{head_and_tail(json.dumps(event))}')
     if not saw_result_event:
         result.problems.append('harvest stream has no result event: the session did not finish')

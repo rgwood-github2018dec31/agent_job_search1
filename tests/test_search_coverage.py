@@ -155,6 +155,15 @@ def test_parse_harvest_stream_reports_errors_bad_json_and_unfinished_sessions():
     assert 'no result event' in text
 
 
+def test_parse_harvest_stream_leads_a_failed_session_with_its_cause():
+    failed = {'type': 'result', 'subtype': 'success', 'is_error': True, 'terminal_reason': 'api_error',
+              'usage': {'input_tokens': 0}, 'result': 'Failed to authenticate: run claude auth login'}
+    result = coverage.parse_harvest_stream(stream(failed))
+    assert result.problems[0].startswith(
+        "harvest session failed (api_error, subtype 'success'): Failed to authenticate: run claude auth login; "
+        'full result event: {')
+
+
 def test_harvest_command_allows_only_the_gmail_read_tools():
     command = coverage.harvest_command('claude', 'prompt')
     allowed = command[command.index('--allowedTools') + 1:command.index('--permission-mode')]
