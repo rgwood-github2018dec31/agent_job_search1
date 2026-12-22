@@ -7,7 +7,7 @@ from agentic_job_search import company_domain, linkedin_page
 from agentic_job_search.company_domain import CompanyIdentity, identities_match
 from agentic_job_search.config import LINKEDIN_PAGE_CAPTURE_JS, LINKEDIN_PAGE_SCROLL_JS
 from bs4 import BeautifulSoup
-from fakes import chat_reply
+from fakes import as_tool, chat_reply
 
 # The shape of a real About page (2026-10-19 captures of two companies), with every name, person
 # and number replaced. A subsidiary with no Website field, and an independent company with one.
@@ -43,7 +43,7 @@ def model_answers(monkeypatch):
         asked.append(name)
         return chat_reply(answers[name])
 
-    monkeypatch.setattr(company_domain, 'chat_openrouter', fake_chat)
+    monkeypatch.setattr(company_domain, 'chat_openrouter_tool', as_tool(fake_chat))
     return answers, asked
 
 

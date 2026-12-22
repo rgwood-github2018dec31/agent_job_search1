@@ -64,7 +64,7 @@ from agentic_job_search.config import (
 from agentic_job_search.job_reference import candidate_reference, job_reference
 from agentic_job_search.model_roles import model_for
 from agentic_job_search.text_budget import pages_to_prompt, snippet, truncate_reported
-from agentic_job_search.triage import chat_openrouter, chat_openrouter_tool
+from agentic_job_search.triage import UnusableToolCallError, chat_openrouter_tool
 
 console = Console()
 
@@ -401,18 +401,6 @@ async def _extract_applied_job_metadata(text: str, filename: str) -> dict:
     return {'company': '', 'job_title': '', 'is_agency': False, 'end_client': ''}
 
 
-def _require_fields(raw: dict, **kinds: type) -> dict:
-    '''raw, once each named field has its type; raises ValueError naming the first that does not.
-
-    A missing field used to read as its falsy default — `same_organization` missing meant "a
-    different organization", which let a blacklisted company through.
-    '''
-    for key, kind in kinds.items():
-        if not isinstance(raw.get(key), kind):
-            raise ValueError(f'{key!r} is {type(raw.get(key)).__name__}, not {kind.__name__}')
-    return raw
-
-
 async def company_matches_applied(candidate: str, title: str = '') -> str | None:
     '''The applied-job PDF when `candidate` is exactly (case, spacing and trademark signs aside) a name of an applied
     organization, else None. Stage 1's whole already-applied check (the user's rule, 2026-11-19).
@@ -458,17 +446,26 @@ def _blacklist_confirm_prompt(company: str, entry_name: str, reason: str, contex
         'Is the organization in this posting the SAME organization the user blacklisted, or a '
         'different one that happens to share the name?\n\n'
         f'Posting context:\n{context or "(none available)"}\n\n'
-        'Respond with ONLY a JSON object: {"same_organization": <true|false>, '
-        '"quote": "<the words of the posting context that show it, copied as written>"}\n'
+        'Call submit_same_organization with same_organization (true or false) and quote (the words of '
+        'the posting context that show it, copied as written).\n'
         'Code looks the quote up in the posting context; an answer whose quote it cannot find is '
         'discarded and the name match alone decides.'
     )
 
 
+_BLACKLIST_TOOL_NAME = 'submit_same_organization'
+_BLACKLIST_TOOL_DESCRIPTION = 'Submit whether the posting is the blacklisted organization, with the words that show it.'
+_BLACKLIST_TOOL_PARAMETERS = {
+    'type': 'object', 'required': ['same_organization', 'quote'],
+    'properties': {'same_organization': {'type': 'boolean'}, 'quote': {'type': 'string'}},
+}
+
+
 async def _blacklist_confirms_openrouter(prompt: str) -> dict:
-    '''Confirm a blacklist name hit via the OpenRouter MCP server. Raises on any failure.'''
-    reply = await chat_openrouter(prompt, model=model_for('company_match'))
-    return reply.parse(lambda raw: _require_fields(raw, same_organization=bool), 'blacklist confirmation')
+    '''Confirm a blacklist name hit via the OpenRouter MCP server, as a forced function call. Raises on any failure.'''
+    arguments, _reply = await chat_openrouter_tool(prompt, _BLACKLIST_TOOL_NAME, _BLACKLIST_TOOL_DESCRIPTION,
+                                                   _BLACKLIST_TOOL_PARAMETERS, model=model_for('company_match'))
+    return arguments
 
 
 async def company_blacklist_reason(company: str, context: str = '', description: str = '') -> str | None:
@@ -859,18 +856,31 @@ def _repost_match_prompt(new_posting: dict, priors: list[dict]) -> str:
         'If you are not sure, answer with an empty string. The two mistakes are not equal: a match '
         'you miss costs one duplicate notification, while a match you invent hides a real job from '
         'the user entirely.\n\n'
-        'Respond with ONLY a JSON object: {"same_as_job_id": "<the job_id of the matching PRIOR '
-        'POSTING above, copied exactly, or an empty string if none matches>", "reason": "<one '
-        'short sentence>"}'
+        'Call submit_repost_match with same_as_job_id (the job_id of the matching PRIOR POSTING '
+        'above, copied exactly, or an empty string if none matches) and reason (one short sentence).'
     )
 
 
+_REPOST_TOOL_NAME = 'submit_repost_match'
+_REPOST_TOOL_DESCRIPTION = 'Submit the job_id of the prior posting the new one re-advertises, or an empty string.'
+_REPOST_TOOL_PARAMETERS = {
+    'type': 'object', 'required': ['same_as_job_id', 'reason'],
+    'properties': {'same_as_job_id': {'type': 'string'}, 'reason': {'type': 'string'}},
+}
+
+
 async def _repost_match_openrouter(prompt: str, stage_stats: dict | None) -> dict:
-    '''Judge a repost via the OpenRouter MCP server. Raises on any failure.'''
-    reply = await chat_openrouter(prompt, model=model_for('company_match'))
+    '''Judge a repost via the OpenRouter MCP server, as a forced function call. Raises on any failure.'''
+    try:
+        arguments, reply = await chat_openrouter_tool(prompt, _REPOST_TOOL_NAME, _REPOST_TOOL_DESCRIPTION,
+                                                      _REPOST_TOOL_PARAMETERS, model=model_for('company_match'))
+    except UnusableToolCallError as ex:
+        if stage_stats is not None:
+            stage_stats['cost'] += ex.cost_usd
+        raise
     if stage_stats is not None:
         stage_stats['cost'] += reply.cost_usd
-    return reply.parse(lambda raw: _require_fields(raw, same_as_job_id=str), 'repost check')
+    return arguments
 
 
 async def recruiter_repost_of(

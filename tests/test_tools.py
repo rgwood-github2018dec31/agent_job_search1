@@ -8809,8 +8809,16 @@ async def test_a_reply_failing_the_callers_validation_carries_the_metadata(monke
 
     monkeypatch.setattr(triage, 'call_mcp_tool', fake_call)
     reply = await triage.chat_openrouter('hi')
+
+    def require_bool(raw: dict) -> dict:
+        if not isinstance(raw['matches'], bool):
+            raise ValueError(f"'matches' is {type(raw['matches']).__name__}, not bool")
+        return raw
+
     with pytest.raises(ValueError, match=r"'matches' is str, not bool.*provider=SomeHost"):
-        reply.parse(lambda raw: tools._require_fields(raw, matches=bool), 'company match')
+        reply.parse(require_bool, 'company match')
+    with pytest.raises(ValueError, match=r"'matches' is str, not bool.*provider=SomeHost.*arguments: .*yes"):
+        reply.coerce_arguments(require_bool, {'matches': 'yes'}, 'company match')
 
 
 async def test_a_failed_chat_carries_the_whole_server_reply(monkeypatch):
@@ -13951,3 +13959,22 @@ def test_a_spoken_language_outside_languages_without_local_warning_still_warns(m
     assert _language_bullets(extract) == ['Likely spoken languages: spanish 100% — Madrid, Spain (Remote)']
     extract['stated_working_language'] = 'english'
     assert _language_bullets(extract) == []
+
+
+async def test_blacklist_and_repost_checks_ask_forced_calls_and_count_cost(monkeypatch):
+    '''Both answers come back as a forced call's schema-checked arguments (2026-12-21).'''
+    answer = {}
+
+    async def fake_chat(prompt, **kwargs):
+        return chat_reply(answer['content'], 0.001)
+
+    monkeypatch.setattr(tools, 'chat_openrouter_tool', as_tool(fake_chat))
+    answer['content'] = '{"same_organization": true, "quote": "Kohera Labs"}'
+    assert await tools._blacklist_confirms_openrouter('p') == {'same_organization': True, 'quote': 'Kohera Labs'}
+    answer['content'] = '{"same_organization": "yes", "quote": ""}'
+    with pytest.raises(triage.UnusableToolCallError, match='same_organization'):
+        await tools._blacklist_confirms_openrouter('p')
+    answer['content'] = '{"same_as_job_id": "42", "reason": "Same role."}'
+    stage_stats = {'cost': 0.0}
+    assert (await tools._repost_match_openrouter('p', stage_stats))['same_as_job_id'] == '42'
+    assert stage_stats['cost'] == pytest.approx(0.001)

@@ -189,6 +189,18 @@ class ChatReply:
                 f'content: {quote_for_error(self.content, f"unusable OpenRouter {what} from {self.model}")!r}'
             ) from ex
 
+    def coerce_arguments(self, coerce: Callable[[dict], _Parsed], arguments: dict, what: str) -> _Parsed:
+        '''`coerce(arguments)` for a forced call's checked arguments: what the schema cannot say (a
+        registrable domain, a value from a list read at run time). A failure raises ValueError with
+        the call's metadata and the arguments, as `parse` does for a text reply.'''
+        try:
+            return coerce(arguments)
+        except (ValueError, KeyError, TypeError) as ex:
+            raise ValueError(
+                f'OpenRouter {what} unusable ({type(ex).__name__}: {ex}) — {self.describe()}; arguments: '
+                f'{quote_for_error(json.dumps(arguments, ensure_ascii=False), f"unusable {what} from {self.model}")!r}'
+            ) from ex
+
     def tool_arguments(self, name: str, parameters: dict) -> dict:
         '''The arguments of the one call to `name`, checked against its JSON schema `parameters`.
 
