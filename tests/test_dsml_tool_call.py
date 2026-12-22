@@ -196,7 +196,7 @@ def test_the_run_health_names_unusable_calls_and_dsml_recoveries():
 # Text answers only where a reason is written here; a new chat_openrouter call fails this test.
 TEXT_REPLY_ALLOWED = {
     ('agent.py', '_reference_summary_from'): 'the ideal-role profile is prose, not data',
-    ('triage.py', 'rate_with_openrouter'): 'MODEL_NAME_RATING_TEXT_REPLY: GLM times out as a function call (queue)',
+    ('triage.py', 'rate_with_openrouter'): 'MODEL_NAME_RATING_TEXT_REPLY: GLM timed out as a function call (requirements: Known open issues)',
     ('salary.py', '_ask_model'): 'measured: worse as a forced call (replays 2026-12-21, 2026-12-22)',
     ('tools_generic.py', '_repost_match_openrouter'): 'measured: invented a match as a forced call (replays 2026-12-21, 2026-12-22)',
     ('location_model.py', 'ask'): 'replay only, not wired in; converts when wired (module docstring)',

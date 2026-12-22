@@ -4,30 +4,4 @@ Planned work that has been approved to queue but not yet carried out. Newest ite
 item. When an item is done, its requirement changes go into [requirements.md](requirements.md) and the
 section is removed here.
 
-## 1. Find out why GLM times out when rating by function call (queued 2026-11-12)
-
-### Context
-
-On 2026-11-12 the rater moved to a forced `submit_rating` function call, with `reasoning` ahead of `rating`
-(`triage.rate_with_openrouter`; Ask Structured Answer in requirements.md). GLM was left on JSON in text
-(`config.MODEL_NAME_RATING_TEXT_REPLY`) because of a GLM-only problem found by
-`scripts/replay_forced_tool_ab.py` (`run_dir/replays/forced-tool-ab-20261112-124054`):
-
-- As a function call, `glm-5.3-flash` (the fallback rater, `MODEL_NAME_RATING_FALLBACKS`) timed out at
-  `LLM_MCP_SINGLE_TURN_TIMEOUT_SECONDS` on 3 of 10 saved rater inputs. The other 7 took a median of about 100 s.
-- In text, the same 10 had no timeout and took a median of about 89 s.
-- DeepSeek answered all of its asks in either form in about 9 s.
-
-That is only 10 inputs, each asked once, and that run used the rating-first schema, not today's reasoning-first one.
-The cause is not known. It may be longer thinking when GLM is made to call a function, or a slow endpoint for function calls.
-
-### Steps
-
-- Done 2026-12-21: the 3 timed-out calls were unpinned (OpenRouter chose the endpoint per ask) and returned nothing.
-  GLM was slow in both forms: text 18-178 s (one 2 s under the limit), tool 33-171 s plus the 3 timeouts at 180 s.
-  Ten inputs cannot tell a slower function call from GLM's own spread.
-- The script now reads the rater's saved calls in either form and asks another model with `--ask-model`:
-  `uv run python scripts/replay_forced_tool_ab.py --rater 40 --gate 0 --ask-model z-ai/glm-5.3-flash --forms text=2,tool=2`
-  (about 40 min and under $1; needs a go-ahead). Compare time, completion tokens and timeouts.
-- If the function call is no slower, drop GLM from `MODEL_NAME_RATING_TEXT_REPLY`. Otherwise record the cause
-  in requirements.md (Known open issues) and keep it in text.
+Nothing queued.
