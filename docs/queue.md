@@ -30,19 +30,13 @@ The cause is not known. It may be longer thinking when GLM is made to call a fun
 - If the function call is no slower, drop GLM from `MODEL_NAME_RATING_TEXT_REPLY`. Otherwise record the cause
   in requirements.md (Known open issues) and keep it in text.
 
-## 2. Next run: Stage 1b on the remote DeepSeek, then revert (queued 2026-12-16)
+## 2. Ask the local salary fallback with its schema (queued 2026-12-21)
 
-The user's choice for the next run only: Stage 1b on `MODEL_NAME_SCRAPER_REMOTE_DEEPSEEK4_1_FLASH` instead of the
-local `MODEL_NAME_SCRAPER_LOCAL_QWEN4`, to compare time and yield with the recent local runs. Set in config, not by
-flag (the user's choice), so the command is the plain one:
-
-    python main.py -n
-
-### After the run
-
-- Revert `config.MODEL_NAME_SCRAPER` to `MODEL_NAME_SCRAPER_LOCAL_QWEN4` and drop the TEMPORARY comment above it.
-- Compare Stage 1b minutes, cost and `Stage 1b yield` lines with run-2026-12-15_122057 (qwen4) and
-  run-2026-12-11_155525 (DeepSeek), and remove this entry.
+When the remote salary reader fails, `salary._ask_model` asks `MODEL_NAME_SALARY_LOCAL_FALLBACK` through
+`generate_local` with free JSON in text. `chat_openrouter_tool` already sends a local model's forced call to Ollama
+with the schema as `format` (decoding constrained to it), so the fallback can use the same schema as the remote call.
+Done: the fallback goes through `chat_openrouter_tool`, keeps `LLM_LOCAL_PURPOSE_SALARY` as its purpose slug, and
+`_ANSWER_FORMAT_LOCAL` is gone. First step: check that `_chat_local_as_reply` can carry the purpose slug.
 
 ## 3. Replay the sites moved to forced calls in both forms (queued 2026-12-21)
 
