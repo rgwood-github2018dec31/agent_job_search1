@@ -64,7 +64,7 @@ from agentic_job_search.config import (
 from agentic_job_search.job_reference import candidate_reference, job_reference
 from agentic_job_search.model_roles import model_for
 from agentic_job_search.text_budget import pages_to_prompt, snippet, truncate_reported
-from agentic_job_search.triage import UnusableToolCallError, chat_openrouter_tool
+from agentic_job_search.triage import chat_openrouter, chat_openrouter_tool
 
 console = Console()
 
@@ -856,40 +856,34 @@ def _repost_match_prompt(new_posting: dict, priors: list[dict]) -> str:
         'If you are not sure, answer with an empty string. The two mistakes are not equal: a match '
         'you miss costs one duplicate notification, while a match you invent hides a real job from '
         'the user entirely.\n\n'
-        f'{REPOST_ANSWER_INSTRUCTIONS}'
+        'Respond with ONLY a JSON object: {"same_as_job_id": "<the job_id of the matching PRIOR '
+        'POSTING above, copied exactly, or an empty string if none matches>", '
+        '"reason": "<one short sentence>"}'
     )
 
 
-# The reason comes first, so the comparison is written before the answer (2026-12-21: with the job_id first,
-# DeepSeek matched a Senior role to a different Staff role at the same company on both asks, where its text
-# answer, which wrote more before deciding, did not; replay forced-tool-ab-20261221-202235).
-REPOST_ANSWER_INSTRUCTIONS = (
-    'Call submit_repost_match with reason first: one or two sentences comparing the NEW posting with the '
-    'closest prior posting (title, seniority, responsibilities, client). Then same_as_job_id: the job_id of '
-    'the matching PRIOR POSTING above, copied exactly, or an empty string if none matches.'
-)
+def _repost_answer(raw: dict) -> dict:
+    '''raw, once same_as_job_id is a string; raises ValueError naming its type otherwise.
 
-
-_REPOST_TOOL_NAME = 'submit_repost_match'
-_REPOST_TOOL_DESCRIPTION = 'Submit the job_id of the prior posting the new one re-advertises, or an empty string.'
-_REPOST_TOOL_PARAMETERS = {
-    'type': 'object', 'required': ['reason', 'same_as_job_id'],
-    'properties': {'reason': {'type': 'string'}, 'same_as_job_id': {'type': 'string'}},
-}
+    A missing field must not read as "no match" silently: the caller fails open, logged.
+    '''
+    if not isinstance(raw.get('same_as_job_id'), str):
+        raise ValueError(f"'same_as_job_id' is {type(raw.get('same_as_job_id')).__name__}, not str")
+    return raw
 
 
 async def _repost_match_openrouter(prompt: str, stage_stats: dict | None) -> dict:
-    '''Judge a repost via the OpenRouter MCP server, as a forced function call. Raises on any failure.'''
-    try:
-        arguments, reply = await chat_openrouter_tool(prompt, _REPOST_TOOL_NAME, _REPOST_TOOL_DESCRIPTION,
-                                                      _REPOST_TOOL_PARAMETERS, model=model_for('company_match'))
-    except UnusableToolCallError as ex:
-        if stage_stats is not None:
-            stage_stats['cost'] += ex.cost_usd
-        raise
+    '''Judge a repost via the OpenRouter MCP server. Raises on any failure.
+
+    JSON in text, measured (TEXT_REPLY_ALLOWED): as a forced call DeepSeek matched a Senior role to a different
+    Staff role at the same company, 2 of 2 asks with the job_id first and 1 of 2 with the reason first, where
+    the text form never did in 6 asks (replays forced-tool-ab-20261221-202235 and -20261222-024605). A match
+    invented hides a real job.
+    '''
+    reply = await chat_openrouter(prompt, model=model_for('company_match'))
     if stage_stats is not None:
         stage_stats['cost'] += reply.cost_usd
-    return arguments
+    return reply.parse(_repost_answer, 'repost check')
 
 
 async def recruiter_repost_of(

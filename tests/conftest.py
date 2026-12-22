@@ -428,6 +428,7 @@ def stub_salary_classifier(monkeypatch):
         raise AssertionError('a unit test tried to reach the OpenRouter MCP server')
 
     monkeypatch.setattr('agentic_job_search.salary.chat_openrouter_tool', _no_network)
+    monkeypatch.setattr('agentic_job_search.salary.chat_openrouter', _no_network)
 
 
 @pytest.fixture(autouse=True)

@@ -73,7 +73,7 @@ from agentic_job_search.config import (
 from agentic_job_search.model_roles import model_for
 from agentic_job_search.preferences import RUN_DIR
 from agentic_job_search.text_budget import truncate_reported
-from agentic_job_search.triage import UnusableToolCallError, chat_openrouter_tool
+from agentic_job_search.triage import chat_openrouter, chat_openrouter_tool
 
 logger = logging.getLogger(__name__)
 
@@ -273,15 +273,15 @@ good.
 
 Salary field: "{text}"
 {context}{location}
-Call submit_salary with these arguments:
+Return ONLY a JSON object, no prose and no code fence:
 {{"kind": "<absent|floor_only|ceiling_only|single|range|unclassified>",
   "ranges": [
-    {{"quote": "<the words of the text above that state these amounts, copied as written>",
-      "minimum": <number or null>,
+    {{"minimum": <number or null>,
       "maximum": <number or null>,
       "currency": "<ISO code such as CAD, EUR, GBP, PLN, or empty>",
       "period": "<year|month|week|day|hour, or empty>",
-      "applies_to": "<the region, location or tier this range is for, as written, or empty>"}}
+      "applies_to": "<the region, location or tier this range is for, as written, or empty>",
+      "quote": "<the words of the text above that state these amounts, copied as written>"}}
   ]}}
 
 Rules:
@@ -317,13 +317,9 @@ _TOOL_PARAMETERS = {
         # Vocabulary, bounds and the range/single rules are _coerce's, with messages naming the entry.
         'ranges': {'type': ['array', 'null'], 'items': {
             'type': 'object',
-            # The quote first, so the amounts are read off the words copied (2026-12-21: with it last, the
-            # forced call read a dollar posting as EUR twice and dropped a bound once; replay
-            # forced-tool-ab-20261221-202235).
-            'properties': {'quote': {'type': ['string', 'null']},
-                           'minimum': {'type': ['number', 'null']}, 'maximum': {'type': ['number', 'null']},
+            'properties': {'minimum': {'type': ['number', 'null']}, 'maximum': {'type': ['number', 'null']},
                            'currency': {'type': ['string', 'null']}, 'period': {'type': ['string', 'null']},
-                           'applies_to': {'type': ['string', 'null']}}}},
+                           'applies_to': {'type': ['string', 'null']}, 'quote': {'type': ['string', 'null']}}}},
     },
 }
 
@@ -697,18 +693,22 @@ async def _ask_model(prompt: str, text: str, stage_stats: dict | None) -> tuple[
     '''
     local_model = salary_local_fallback_model()
     try:
-        try:
+        if route_for(model_for('salary')) == 'ollama':
+            # A local model answers schema-constrained (Ollama `format`), as the fallback below does.
             arguments, reply = await chat_openrouter_tool(
                 prompt, _TOOL_NAME, _TOOL_DESCRIPTION,
                 _TOOL_PARAMETERS, model=model_for('salary'), local_purpose_slug=LLM_LOCAL_PURPOSE_SALARY)
-        except UnusableToolCallError as ex:
+            result = reply.coerce_arguments(lambda raw: _coerce(raw, text), arguments,
+                                            f'salary classification of {text!r}')
+        else:
+            # JSON in text, measured (TEXT_REPLY_ALLOWED): as a forced call DeepSeek read dollar postings as EUR
+            # and dropped bounds, 8 of 58 and 11 of 58 asks off the run's answer against 3 of 58 and 5 of 60
+            # in text; with the quote first it copied the prompt into the quote until cut off (replays
+            # forced-tool-ab-20261221-202235 and -20261222-024605).
+            reply = await chat_openrouter(prompt, model=model_for('salary'))
             if stage_stats is not None:
-                stage_stats['cost'] = stage_stats.get('cost', 0.0) + ex.cost_usd
-            raise
-        if stage_stats is not None:
-            stage_stats['cost'] = stage_stats.get('cost', 0.0) + reply.cost_usd
-        result = reply.coerce_arguments(lambda raw: _coerce(raw, text), arguments,
-                                        f'salary classification of {text!r}')
+                stage_stats['cost'] = stage_stats.get('cost', 0.0) + reply.cost_usd
+            result = reply.parse(lambda raw: _coerce(raw, text), f'salary classification of {text!r}')
         return result, reply.provider or 'openrouter', reply.model
     except Exception as remote_ex:
         remote_error = unwrap_exception(remote_ex)
@@ -716,7 +716,7 @@ async def _ask_model(prompt: str, text: str, stage_stats: dict | None) -> tuple[
             raise RuntimeError(f'Salary classification of {text!r} on {local_model} failed: {remote_error}') from remote_ex
         logger.warning(f'Salary classification of {text!r} on {model_for("salary")} failed ({remote_error}); '
                        f'asking the local fallback {local_model}')
-    # The same forced call: a local model answers it as JSON constrained to the schema (Ollama `format`).
+    # A local model answers as JSON constrained to the schema (Ollama `format`).
     try:
         arguments, reply = await chat_openrouter_tool(prompt, _TOOL_NAME, _TOOL_DESCRIPTION, _TOOL_PARAMETERS,
                                                       model=local_model, local_purpose_slug=LLM_LOCAL_PURPOSE_SALARY)

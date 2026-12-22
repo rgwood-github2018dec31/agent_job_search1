@@ -5200,6 +5200,7 @@ async def test_resolve_salary_takes_an_unnamed_currency_from_the_posting_locatio
     async def _boom(*args, **kwargs):
         raise AssertionError('the location decides this; no model may be asked')
 
+    monkeypatch.setattr(salary, 'chat_openrouter', _boom)
     monkeypatch.setattr(salary, 'chat_openrouter_tool', as_tool(_boom))
     facts = await salary.resolve_salary({'salary': salary_text, 'location': location_text}, countries=countries)
     assert (facts['currency'], facts['currency_source']) == (currency, source)
@@ -5217,6 +5218,7 @@ async def test_resolve_salary_asks_the_model_about_a_dollar_where_the_location_h
         return chat_reply('{"kind": "single", "ranges": [{"minimum": 100, "maximum": 100, "currency": "USD", '
                           '"period": "hour", "quote": "$100/hr"}]}', 0.0)
 
+    monkeypatch.setattr(salary, 'chat_openrouter', _fake)
     monkeypatch.setattr(salary, 'chat_openrouter_tool', as_tool(_fake))
     facts = await salary.resolve_salary({'salary': '$100/hr', 'location': 'Madrid, Spain'}, countries=['Spain'])
     assert (facts['currency'], facts['currency_source']) == ('USD', 'llm')
@@ -5241,6 +5243,7 @@ async def test_resolve_salary_reads_several_ranges_as_their_widest_span(monkeypa
                           '{"minimum": 220000, "maximum": 260000, "currency": "CAD", "period": "year", '
                           '"applies_to": "Canada", "quote": "220,000 to 260,000 CAD"}]}', 0.0)
 
+    monkeypatch.setattr(salary, 'chat_openrouter', _fake)
     monkeypatch.setattr(salary, 'chat_openrouter_tool', as_tool(_fake))
     facts = await salary.resolve_salary({'salary': text, 'location': 'Canada (Remote)'}, countries=['Canada'])
     assert facts['kind'] == 'range'
@@ -5268,6 +5271,7 @@ async def test_resolve_salary_labels_a_span_in_no_range_currency_converted(monke
                           '{"minimum": 195750, "maximum": 195750, "currency": "EUR", "period": "year", '
                           '"applies_to": "eligible regions", "quote": "€195,750 EUR"}]}', 0.0)
 
+    monkeypatch.setattr(salary, 'chat_openrouter', _fake)
     monkeypatch.setattr(salary, 'chat_openrouter_tool', as_tool(_fake))
     facts = await salary.resolve_salary({'salary': text, 'location': 'Netherlands (Remote)'}, countries=['Netherlands'])
     assert (facts['currency'], facts['currency_source']) == ('CAD', 'converted')
@@ -5353,6 +5357,7 @@ async def test_resolve_salary_does_not_call_the_model_for_a_readable_string(monk
     async def _boom(*args, **kwargs):
         raise AssertionError('a readable salary string was escalated to the model')
 
+    monkeypatch.setattr(salary, 'chat_openrouter', _boom)
     monkeypatch.setattr(salary, 'chat_openrouter_tool', as_tool(_boom))
     facts = await salary.resolve_salary({'salary': 'CA$208,580–$273,770 annually', 'description': ''})
     assert facts['kind'] == 'range'
@@ -5366,6 +5371,7 @@ async def test_resolve_salary_escalates_only_what_the_rules_cannot_read(monkeypa
         return chat_reply('{"kind": "single", "ranges": [{"minimum": 5014.3, "maximum": null, '
                 '"currency": "EUR", "period": "month", "quote": "EUR 5,014.30 gross/month"}]}', 0.000123)
 
+    monkeypatch.setattr(salary, 'chat_openrouter', _fake)
     monkeypatch.setattr(salary, 'chat_openrouter_tool', as_tool(_fake))
     extract = {'salary': 'EUR 5,014.30 gross/month (full-time 40h/week, 14 times per year)',
                'description': ''}
@@ -5390,6 +5396,7 @@ async def test_resolve_salary_fails_toward_saying_less_when_the_server_is_down(m
     async def _down(*args, **kwargs):
         raise RuntimeError('tools_llm_remote_openrouter is not running')
 
+    monkeypatch.setattr(salary, 'chat_openrouter', _down)
     monkeypatch.setattr(salary, 'chat_openrouter_tool', as_tool(_down))
     facts = await salary.resolve_salary({'salary': 'six figures, depending', 'description': ''})
     assert facts['kind'] == 'unclassified'
@@ -5403,6 +5410,7 @@ async def test_resolve_salary_never_upgrades_a_partial_to_a_range(monkeypatch):
     async def _fake(prompt, model=None):
         return chat_reply('{"kind": "range", "ranges": [{"minimum": 70000, "maximum": null, "currency": "EUR"}]}', 0.0)
 
+    monkeypatch.setattr(salary, 'chat_openrouter', _fake)
     monkeypatch.setattr(salary, 'chat_openrouter_tool', as_tool(_fake))
     facts = await salary.resolve_salary({'salary': 'attractive package, six figures', 'description': ''})
     assert facts['kind'] == 'unclassified'
@@ -5417,6 +5425,7 @@ async def test_resolve_salary_shows_the_model_the_compensation_lines_when_the_fi
         return chat_reply('{"kind": "range", "ranges": [{"minimum": 180000, "maximum": 220000, "currency": "CAD", '
                           '"quote": "CAD 180,000 - 220,000"}]}', 0.0)
 
+    monkeypatch.setattr(salary, 'chat_openrouter', _fake)
     monkeypatch.setattr(salary, 'chat_openrouter_tool', as_tool(_fake))
     extract = {
         'salary': 'salary information withheld',
@@ -5447,6 +5456,7 @@ async def test_resolve_salary_rejects_bounds_the_text_does_not_state(monkeypatch
     async def finds_nothing(call_site, subject, claims, source, stage_stats):
         return {}, 'fake relocation reply'
 
+    monkeypatch.setattr(salary, 'chat_openrouter', _fake)
     monkeypatch.setattr(salary, 'chat_openrouter_tool', as_tool(_fake))
     monkeypatch.setattr(evidence, '_find_missing_cited_passages', finds_nothing)
     facts = await salary.resolve_salary({'salary': 'between 80 and 100k EUR, plus bonus', 'description': ''})
@@ -13960,8 +13970,9 @@ def test_a_spoken_language_outside_languages_without_local_warning_still_warns(m
     assert _language_bullets(extract) == []
 
 
-async def test_blacklist_and_repost_checks_ask_forced_calls_and_count_cost(monkeypatch):
-    '''Both answers come back as a forced call's schema-checked arguments (2026-12-21).'''
+async def test_blacklist_asks_a_forced_call_and_repost_json_in_text_and_both_count_cost(monkeypatch):
+    '''The blacklist answer is a forced call's schema-checked arguments (2026-12-21); the repost check answers
+    JSON in text since 2026-12-22 (measured: it invented a match as a forced call), its field still checked.'''
     answer = {}
 
     async def fake_chat(prompt, **kwargs):
@@ -13973,19 +13984,12 @@ async def test_blacklist_and_repost_checks_ask_forced_calls_and_count_cost(monke
     answer['content'] = '{"same_organization": "yes", "quote": ""}'
     with pytest.raises(triage.UnusableToolCallError, match='same_organization'):
         await tools._blacklist_confirms_openrouter('p')
+    monkeypatch.setattr(tools, 'chat_openrouter', fake_chat)
     answer['content'] = '{"same_as_job_id": "42", "reason": "Same role."}'
     stage_stats = {'cost': 0.0}
     assert (await tools._repost_match_openrouter('p', stage_stats))['same_as_job_id'] == '42'
     assert stage_stats['cost'] == pytest.approx(0.001)
+    answer['content'] = '{"reason": "Same role."}'
+    with pytest.raises(ValueError, match='same_as_job_id'):
+        await tools._repost_match_openrouter('p', stage_stats)
 
-
-def test_repost_and_salary_tool_schemas_ask_the_basis_before_the_answer():
-    '''2026-12-21 replay: with the answer first, the forced repost call matched a different role and the salary
-    call misread currencies; the reason (repost) and the quote (each salary range) come first, in schema and prompt.'''
-    assert list(tools._REPOST_TOOL_PARAMETERS['properties']) == ['reason', 'same_as_job_id']
-    assert tools.REPOST_ANSWER_INSTRUCTIONS.index('reason') < tools.REPOST_ANSWER_INSTRUCTIONS.index('same_as_job_id')
-    assert tools._repost_match_prompt({'job_id': '1'}, [{'job_id': '2'}]).endswith(tools.REPOST_ANSWER_INSTRUCTIONS)
-    range_fields = list(salary._TOOL_PARAMETERS['properties']['ranges']['items']['properties'])
-    assert range_fields[0] == 'quote'
-    template = salary._PROMPT[salary._PROMPT.index('"ranges"'):]
-    assert template.index('"quote"') < template.index('"minimum"')

@@ -32,21 +32,7 @@ The cause is not known. It may be longer thinking when GLM is made to call a fun
 - If the function call is no slower, drop GLM from `MODEL_NAME_RATING_TEXT_REPLY`. Otherwise record the cause
   in requirements.md (Known open issues) and keep it in text.
 
-## 2. Fix repost and salary answering worse as forced calls (queued 2026-12-21)
-
-The DeepSeek replay of the sites moved to forced calls (`run_dir/replays/forced-tool-ab-20261221-202235`, each
-asked twice per form) found location classify, company identity and pay estimate no worse as a tool, and two
-sites worse:
-- Repost: 1 of 13 matched a Senior role to a different Staff role at the same company (Kalepa) on both tool asks.
-  Text and the run said "different". Such a match hides a real job.
-- Salary: twice EUR for a dollar posting, once an upper bound dropped, once unparseable. Text had none of these.
-The tool form writes fewer tokens (repost 269 vs 376), as the rater did before `reasoning` moved ahead of `rating`.
-Done: `reason` first in the repost schema and the `quote` first in each salary range, then
-`uv run python scripts/replay_forced_tool_ab.py --rater 0 --gate 0 --other 30 --sites _repost_match_openrouter,_ask_model --forms text=2,tool=2`
-(the schema and prompt change is in since 2026-12-22; this replay is what is left) (cents; needs a go-ahead). If still worse, move them back to text with the reason in
-`TEXT_REPLY_ALLOWED`, and update Known open issues in requirements.md.
-
-## 3. Move the Job Location model to forced calls when it is wired in (queued 2026-12-21)
+## 2. Move the Job Location model to forced calls when it is wired in (queued 2026-12-21)
 
 `location_model.ask` and `adjudicate` still ask JSON in text; they run only in `scripts/replay_location_model.py`.
 Converting them now would change what that replay compares. Done: both ask `chat_openrouter_tool` with a schema, and

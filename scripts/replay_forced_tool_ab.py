@@ -72,7 +72,6 @@ from agentic_job_search import (
     salary,
     salary_estimate,
     tool_server,
-    tools_generic,
     triage,
 )
 from agentic_job_search.config import GATE_FIELDS_TEMPERATURE, LLM_OPENROUTER_MCP_URL, RATING_TEMPERATURE
@@ -105,16 +104,18 @@ def _amounts(ranges: list | None) -> list:
     return sorted(rows, key=lambda row: tuple((bound is not None, bound or 0) for bound in row[:2]) + row[2:])
 
 
-_SALARY_QUOTE_LINE = '      "quote": "<the words of the text above that state these amounts, copied as written>"'
-_SALARY_RANGE_OPEN = '    {"minimum": <number or null>,'
-
-
-def _salary_quote_first(prompt: str) -> str:
-    '''A saved salary prompt with its range template in today's order: the quote first (2026-12-21).'''
-    if _SALARY_RANGE_OPEN not in prompt or _SALARY_QUOTE_LINE + '}' not in prompt:
-        raise ValueError(f'salary prompt has no range template in the pre-2026-12-21 order: {prompt[-800:]!r}')
-    prompt = prompt.replace(',\n' + _SALARY_QUOTE_LINE + '}', '}', 1)
-    return prompt.replace(_SALARY_RANGE_OPEN, '    {' + _SALARY_QUOTE_LINE.strip() + ',\n      "minimum": <number or null>,', 1)
+# The repost check answers in text since 2026-12-22 (measured); its forced call, as it was tried, kept here.
+REPOST_TOOL_NAME = 'submit_repost_match'
+REPOST_TOOL_DESCRIPTION = 'Submit the job_id of the prior posting the new one re-advertises, or an empty string.'
+REPOST_TOOL_PARAMETERS = {
+    'type': 'object', 'required': ['reason', 'same_as_job_id'],
+    'properties': {'reason': {'type': 'string'}, 'same_as_job_id': {'type': 'string'}},
+}
+REPOST_TOOL_INSTRUCTIONS = (
+    'Call submit_repost_match with reason first: one or two sentences comparing the NEW posting with the '
+    'closest prior posting (title, seniority, responsibilities, client). Then same_as_job_id: the job_id of '
+    'the matching PRIOR POSTING above, copied exactly, or an empty string if none matches.'
+)
 
 
 # call site -> (answer line of its text form, tool name, description, schema, what the comparison reads).
@@ -129,8 +130,8 @@ OTHER_SITES = {
     'estimate_salary': (_RETURN_JSON_LINE, salary_estimate._TOOL_NAME, salary_estimate._TOOL_DESCRIPTION,
                         salary_estimate._TOOL_PARAMETERS,
                         lambda a: f"{a['can_estimate']} {_amounts([a]) if a['can_estimate'] else ''}"),
-    '_repost_match_openrouter': (_RESPOND_JSON_LINE, tools_generic._REPOST_TOOL_NAME,
-                                 tools_generic._REPOST_TOOL_DESCRIPTION, tools_generic._REPOST_TOOL_PARAMETERS,
+    '_repost_match_openrouter': (_RESPOND_JSON_LINE, REPOST_TOOL_NAME,
+                                 REPOST_TOOL_DESCRIPTION, REPOST_TOOL_PARAMETERS,
                                  lambda a: a['same_as_job_id']),
     '_find_missing_cited_passages': (_RETURN_JSON_LINE, evidence._PASSAGES_TOOL_NAME,
                                      evidence._PASSAGES_TOOL_DESCRIPTION, evidence._PASSAGES_TOOL_PARAMETERS,
@@ -176,14 +177,11 @@ def prompts_for(sample: dict) -> dict[str, str]:
     '''The sample's prompt in each form: the run's prompt up to its answer paragraph, then that form's.'''
     prompt = sample['prompt']
     if sample['site'] == '_repost_match_openrouter':
-        # Today's answer paragraph (reason first since 2026-12-21) in place of the JSON one, which ends the prompt.
-        return {'text': prompt, 'tool': prompt[:prompt.rindex(_RESPOND_JSON_LINE)] + tools_generic.REPOST_ANSWER_INSTRUCTIONS}
+        # The JSON paragraph ends the prompt; the tool form asks the reason first (as tried 2026-12-22).
+        return {'text': prompt, 'tool': prompt[:prompt.rindex(_RESPOND_JSON_LINE)] + REPOST_TOOL_INSTRUCTIONS}
     if sample['site'] in OTHER_SITES:
         line, tool_name = OTHER_SITES[sample['site']][:2]
-        tool = prompt.replace(line, f'Call {tool_name} with these arguments:', 1)
-        if sample['site'] == '_ask_model':
-            tool = _salary_quote_first(tool)
-        return {'text': prompt, 'tool': tool}
+        return {'text': prompt, 'tool': prompt.replace(line, f'Call {tool_name} with these arguments:', 1)}
     if sample['site'] == RATER:
         tool_tail = f'\n\n{triage.RATING_TOOL_INSTRUCTIONS}'
         head = prompt[:prompt.index(RATER_TAIL)] if RATER_TAIL in prompt else prompt[:-len(tool_tail)]
