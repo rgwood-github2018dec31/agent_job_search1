@@ -32,15 +32,19 @@ The cause is not known. It may be longer thinking when GLM is made to call a fun
 - If the function call is no slower, drop GLM from `MODEL_NAME_RATING_TEXT_REPLY`. Otherwise record the cause
   in requirements.md (Known open issues) and keep it in text.
 
-## 2. Replay the sites moved to forced calls in both forms (queued 2026-12-21)
+## 2. Fix repost and salary answering worse as forced calls (queued 2026-12-21)
 
-On 2026-12-21 queries, location classify/guess, company identity, blacklist, repost, salary, pay estimate, evidence
-relocation and page sections moved from JSON in text to a forced function call, without the per-site replay
-comparison (requirements: Known open issues). Done: each site's saved calls asked in both forms, answers compared,
-and any site that answers worse moved back with its reason in `TEXT_REPLY_ALLOWED`. The script covers them since
-2026-12-21 (`OTHER_SITES`; queries, location guess, blacklist and page sections leave no Job Trace):
+The DeepSeek replay of the sites moved to forced calls (`run_dir/replays/forced-tool-ab-20261221-202235`, each
+asked twice per form) found location classify, company identity and pay estimate no worse as a tool, and two
+sites worse:
+- Repost: 1 of 13 matched a Senior role to a different Staff role at the same company (Kalepa) on both tool asks.
+  Text and the run said "different". Such a match hides a real job.
+- Salary: twice EUR for a dollar posting, once an upper bound dropped, once unparseable. Text had none of these.
+The tool form writes fewer tokens (repost 269 vs 376), as the rater did before `reasoning` moved ahead of `rating`.
+Done: `reason` first in the repost schema and the `quote` first in each salary range, then
 `uv run python scripts/replay_forced_tool_ab.py --rater 0 --gate 0 --other 30 --forms text=2,tool=2`
-(about 10-15 min and under $0.50; needs a go-ahead).
+for those two sites (cents; needs a go-ahead). If still worse, move them back to text with the reason in
+`TEXT_REPLY_ALLOWED`, and update Known open issues in requirements.md.
 
 ## 3. Move the Job Location model to forced calls when it is wired in (queued 2026-12-21)
 
