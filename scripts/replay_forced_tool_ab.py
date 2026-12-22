@@ -1,4 +1,5 @@
-'''JSON in the reply text vs a forced function call, for the rater and Ask Gate Fields, on saved calls, live.
+'''JSON in the reply text vs a forced function call, on saved calls, live: the rater, Ask Gate Fields, and the
+single-turn sites moved to forced calls on 2026-12-21.
 
 Why this is a tracked script
 ----------------------------
@@ -30,8 +31,18 @@ unchanged in text, so the rater stayed in text and the second run asked each for
 DeepSeek rates by function call since; that run's `tool` is today's `tool_rating_first` and its
 `tool_reasoning_first` today's `tool`.
 
+Since 2026-12-21 the rater's samples are its saved calls in either form (DeepSeek has rated by function call
+since 2026-11-12, so text-form samples are only the few the fallback answered), and `--ask-model` asks another
+model than the run's on the same inputs (queue: why GLM times out by function call). The other sites
+(`OTHER_SITES`: location classify, salary, company identity, pay estimate, repost, evidence) are replayed from
+their text-form calls, saved before they moved: the tool form is the same prompt with its answer line swapped for
+"Call <tool> with these arguments:", which is how each site's prompt changed. Queries, the location guess, the
+blacklist and page sections run outside a job and leave no Job Trace, so they cannot be replayed here.
+
 Usage:
     uv run python scripts/replay_forced_tool_ab.py                       # DEFAULT_RATER_SAMPLES + DEFAULT_GATE_SAMPLES
+    uv run python scripts/replay_forced_tool_ab.py --rater 200 --gate 0 --ask-model z-ai/glm-5.3-flash --forms text=2,tool=2
+    uv run python scripts/replay_forced_tool_ab.py --rater 0 --gate 0 --other 30 --forms text=2,tool=2
     uv run python scripts/replay_forced_tool_ab.py --rater 10 --gate 30 --since 2026-11-09
     uv run python scripts/replay_forced_tool_ab.py --gate 0 --forms text=1,tool=3,tool_rating_first=2
 
@@ -52,7 +63,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
 
-from agentic_job_search import config, gate_fields, tool_server, triage
+from agentic_job_search import (
+    company_domain,
+    config,
+    evidence,
+    gate_fields,
+    location,
+    salary,
+    salary_estimate,
+    tool_server,
+    tools_generic,
+    triage,
+)
 from agentic_job_search.config import GATE_FIELDS_TEMPERATURE, LLM_OPENROUTER_MCP_URL, RATING_TEMPERATURE
 from agentic_job_search.preferences import RUN_DIR
 from utils_tools_n_agents_common.mcp_client import unwrap_exception
@@ -64,18 +86,48 @@ RATER, GATE = 'rate_with_openrouter', 'ask_field'
 FORMS = ('text', 'tool', 'tool_rating_first')
 RATER_ONLY_FORMS = ('tool_rating_first',)
 DEFAULT_FORMS = 'text=1,tool=1'
-DEFAULT_RATER_SAMPLES, DEFAULT_GATE_SAMPLES = 50, 150
+DEFAULT_RATER_SAMPLES, DEFAULT_GATE_SAMPLES, DEFAULT_OTHER_SAMPLES = 50, 150, 0
 DEFAULT_SEED = 20261112
 DEFAULT_CONCURRENT_CALLS = 6
 RATER_TAIL = '\n\n' + triage.RATING_JSON_INSTRUCTIONS
 GATE_TAIL = '\nReply with only a JSON object'
 _FIELD_MARK = 'Field `'
 REASON_SHOWN_MAX_CHARS = 200
+# The text-form answer lines of the sites moved on 2026-12-21; the tool form says "Call <tool> with these arguments:".
+_RETURN_JSON_LINE = 'Return ONLY a JSON object, no prose and no code fence:'
+_RESPOND_JSON_LINE = 'Respond with ONLY a JSON object:'
+
+
+def _amounts(ranges: list | None) -> list:
+    return sorted((r.get('minimum'), r.get('maximum'), str(r.get('currency') or '').upper(),
+                   str(r.get('period') or '').lower()) for r in ranges or [])
+
+
+# call site -> (answer line of its text form, tool name, description, schema, what the comparison reads).
+OTHER_SITES = {
+    'classify_location': (_RETURN_JSON_LINE, location._TOOL_NAME, location._TOOL_DESCRIPTION, location._TOOL_PARAMETERS,
+                          lambda a: f"{sorted(a['countries'])} broad_area={a['broad_area']}"),
+    '_ask_model': (_RETURN_JSON_LINE, salary._TOOL_NAME, salary._TOOL_DESCRIPTION, salary._TOOL_PARAMETERS,
+                   lambda a: f"{a['kind']} {_amounts(a.get('ranges'))}"),
+    'identity_for_name': (_RETURN_JSON_LINE, company_domain._TOOL_NAME, company_domain._TOOL_DESCRIPTION,
+                          company_domain._TOOL_PARAMETERS,
+                          lambda a: f"{a['known']} {company_domain.registrable_domain(a.get('domain') or '')}"),
+    'estimate_salary': (_RETURN_JSON_LINE, salary_estimate._TOOL_NAME, salary_estimate._TOOL_DESCRIPTION,
+                        salary_estimate._TOOL_PARAMETERS,
+                        lambda a: f"{a['can_estimate']} {_amounts([a]) if a['can_estimate'] else ''}"),
+    '_repost_match_openrouter': (_RESPOND_JSON_LINE, tools_generic._REPOST_TOOL_NAME,
+                                 tools_generic._REPOST_TOOL_DESCRIPTION, tools_generic._REPOST_TOOL_PARAMETERS,
+                                 lambda a: a['same_as_job_id']),
+    '_find_missing_cited_passages': (_RETURN_JSON_LINE, evidence._PASSAGES_TOOL_NAME,
+                                     evidence._PASSAGES_TOOL_DESCRIPTION, evidence._PASSAGES_TOOL_PARAMETERS,
+                                     lambda a: json.dumps(a['passages'], sort_keys=True, ensure_ascii=False)),
+}
 
 
 def load_samples(since: str) -> dict[str, list[dict]]:
-    '''Every recorded rater and gate-field call from `since` on whose prompt has the text form's tail.'''
-    found: dict[str, list[dict]] = {RATER: [], GATE: []}
+    '''Every recorded call of a replayed site from `since` on whose prompt has a recognised answer paragraph:
+    the rater's in either form, the gate fields' in text, the other sites' in their text form.'''
+    found: dict[str, list[dict]] = {RATER: [], GATE: [], **{site: [] for site in OTHER_SITES}}
     seen: set[tuple[str, str]] = set()
     unrecognised = collections.Counter()
     for path in sorted(RAW_POSTINGS_DIR.glob('*/*.trace.jsonl')):
@@ -87,8 +139,13 @@ def load_samples(since: str) -> dict[str, list[dict]]:
             if step.get('kind') != 'llm_call' or site not in found or step.get('error') or not step.get('reply'):
                 continue
             prompt = step['prompt']
-            tail = RATER_TAIL if site == RATER else GATE_TAIL
-            if tail not in prompt:
+            if site == RATER:
+                recognised = RATER_TAIL in prompt or prompt.endswith(f'\n\n{triage.RATING_TOOL_INSTRUCTIONS}')
+            elif site == GATE:
+                recognised = GATE_TAIL in prompt
+            else:
+                recognised = not step.get('tool') and OTHER_SITES[site][0] in prompt
+            if not recognised:
                 unrecognised[site] += 1
                 continue
             if (site, prompt) in seen:
@@ -104,8 +161,12 @@ def load_samples(since: str) -> dict[str, list[dict]]:
 def prompts_for(sample: dict) -> dict[str, str]:
     '''The sample's prompt in each form: the run's prompt up to its answer paragraph, then that form's.'''
     prompt = sample['prompt']
+    if sample['site'] in OTHER_SITES:
+        line, tool_name = OTHER_SITES[sample['site']][:2]
+        return {'text': prompt, 'tool': prompt.replace(line, f'Call {tool_name} with these arguments:', 1)}
     if sample['site'] == RATER:
-        head = prompt[:prompt.index(RATER_TAIL)]
+        tool_tail = f'\n\n{triage.RATING_TOOL_INSTRUCTIONS}'
+        head = prompt[:prompt.index(RATER_TAIL)] if RATER_TAIL in prompt else prompt[:-len(tool_tail)]
         tool = f'{head}\n\n{triage.RATING_TOOL_INSTRUCTIONS}'
         return {'text': f'{head}{RATER_TAIL}', 'tool': tool, 'tool_rating_first': tool}
     head = prompt[:prompt.index(GATE_TAIL) + 1]
@@ -134,6 +195,8 @@ def decision(site: str, field_name: str, answer: dict) -> str:
     '''What the comparison reads: the raw rating, or a gate field's raw value with its basis.'''
     if site == RATER:
         return str(int(answer['rating']))
+    if site in OTHER_SITES:
+        return OTHER_SITES[site][4](answer)
     parsed = gate_fields.answer_from(field_name, answer)
     return parsed.raw_value + (f' [{parsed.basis}]' if field_name == 'relocation' else '')
 
@@ -149,26 +212,34 @@ def run_decision(sample: dict) -> str:
 async def ask(sample: dict, form: str, prompt: str) -> dict:
     '''One ask in `form`; {decision, reason, cost_usd, seconds} or {error, seconds}.'''
     site, field_name = sample['site'], sample.get('field', '')
-    temperature = RATING_TEMPERATURE if site == RATER else GATE_FIELDS_TEMPERATURE
+    # The other sites send no temperature: the provider's default, as the pipeline does.
+    temperature = {RATER: RATING_TEMPERATURE, GATE: GATE_FIELDS_TEMPERATURE}.get(site)
+    model = sample['ask_model']
     started = time.monotonic()
     try:
         if form == 'text':
-            reply = await triage.chat_openrouter(prompt, system=sample['system'], model=sample['model'],
+            reply = await triage.chat_openrouter(prompt, system=sample['system'], model=model,
                                                  temperature=temperature)
             answer = triage.extract_json_object(reply.content)
+        elif site in OTHER_SITES:
+            _line, tool_name, description, parameters, _decision = OTHER_SITES[site]
+            answer, reply = await triage.chat_openrouter_tool(prompt, tool_name, description, parameters,
+                                                              system=sample['system'], model=model,
+                                                              temperature=temperature)
         elif site == RATER:
             parameters = (triage.RATING_TOOL_PARAMETERS_RATING_FIRST if form == 'tool_rating_first'
                           else triage.RATING_TOOL_PARAMETERS)
             answer, reply = await triage.chat_openrouter_tool(
                 prompt, triage.RATING_TOOL_NAME, triage.RATING_TOOL_DESCRIPTION, parameters,
-                system=sample['system'], model=sample['model'], temperature=temperature)
+                system=sample['system'], model=model, temperature=temperature)
         else:
             answer, reply = await triage.chat_openrouter_tool(
                 prompt, gate_fields.TOOL_NAME, gate_fields.TOOL_DESCRIPTION, gate_fields.output_schema(field_name),
-                system=sample['system'], model=sample['model'], temperature=temperature)
+                system=sample['system'], model=model, temperature=temperature)
         result = {'decision': decision(site, field_name, answer),
                   'reason': str(answer.get('reasoning') or answer.get('reason') or ''),
-                  'cost_usd': reply.cost_usd, 'provider': reply.provider}
+                  'cost_usd': reply.cost_usd, 'provider': reply.provider,
+                  'completion_tokens': reply.usage.get('completion_tokens')}
     except Exception as ex:
         logger.warning(f"{site} {field_name} {form} ({sample['trace']}): {unwrap_exception(ex)}")
         result = {'error': unwrap_exception(ex)}
@@ -186,7 +257,7 @@ def _majority(decisions: list[str]) -> str:
 
 def summarise(results: list[dict], forms: dict[str, int]) -> list[str]:
     lines = []
-    for site in (RATER, GATE):
+    for site in (RATER, GATE, *OTHER_SITES):
         rows = [r for r in results if r['site'] == site]
         if not rows:
             continue
@@ -196,8 +267,12 @@ def summarise(results: list[dict], forms: dict[str, int]) -> list[str]:
             asks = [a for r in rows for a in r[form]]
             answered = [a for a in asks if 'decision' in a]
             seconds = sorted(a['seconds'] for a in asks)
-            line = (f'- {form} ×{forms[form]}: {len(asks) - len(answered)} unusable of {len(asks)}; '
-                    f'${sum(a["cost_usd"] for a in answered):.4f} in all; median {seconds[len(seconds) // 2]:.1f}s; '
+            tokens = sorted(a['completion_tokens'] for a in answered if a.get('completion_tokens') is not None)
+            timed_out = sum('timed out' in a.get('error', '') for a in asks)
+            line = (f'- {form} ×{forms[form]}: {len(asks) - len(answered)} unusable of {len(asks)} ({timed_out} timed out); '
+                    f'${sum(a["cost_usd"] for a in answered):.4f} in all; median {seconds[len(seconds) // 2]:.1f}s, '
+                    f'slowest {seconds[-1]:.1f}s; median completion tokens '
+                    f'{tokens[len(tokens) // 2] if tokens else "?"}; '
                     f'differ from the run {sum(a["decision"] != r["run_decision"] for r in rows for a in r[form] if "decision" in a)}'
                     f' of {len(answered)}')
             if forms[form] > 1:
@@ -238,7 +313,10 @@ async def main() -> None:
     parser.add_argument('--seed', type=int, default=DEFAULT_SEED)
     parser.add_argument('--concurrent', type=int, default=DEFAULT_CONCURRENT_CALLS)
     parser.add_argument('--forms', default=DEFAULT_FORMS, help=f'forms and asks per sample (default {DEFAULT_FORMS})')
+    parser.add_argument('--other', type=int, default=DEFAULT_OTHER_SAMPLES,
+                        help='calls to replay per site of OTHER_SITES (the sites moved on 2026-12-21)')
     parser.add_argument('--model', default='', help='keep only the sampled calls the run made with this model')
+    parser.add_argument('--ask-model', default='', help="ask this model instead of the one each call's run used")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
     config.SHADOW_MODEL = None   # the production prompts: no confidence asked
@@ -251,7 +329,7 @@ async def main() -> None:
     found = load_samples(args.since)
     rng = random.Random(args.seed)
     samples = []
-    for site, wanted in ((RATER, args.rater), (GATE, args.gate)):
+    for site, wanted in ((RATER, args.rater), (GATE, args.gate), *((site, args.other) for site in OTHER_SITES)):
         pool = found[site]
         chosen = rng.sample(pool, min(wanted, len(pool)))
         if args.model:
@@ -259,6 +337,7 @@ async def main() -> None:
         logger.info(f'{site}: {len(chosen)} of {len(pool)} saved calls')
         samples += chosen
     for sample in samples:
+        sample['ask_model'] = args.ask_model or sample['model']
         if sample['site'] == GATE:
             sample['field'] = field_of(sample['prompt'])
         sample['run_decision'] = run_decision(sample)

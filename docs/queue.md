@@ -23,10 +23,12 @@ The cause is not known. It may be longer thinking when GLM is made to call a fun
 
 ### Steps
 
-- Read the 3 timed-out calls: which endpoint was pinned (`routing_for`), and whether the server logged a partial reply.
-- Ask GLM again on its saved inputs in both forms, with repeats and today's reasoning-first schema:
-  `uv run python scripts/replay_forced_tool_ab.py --rater 206 --gate 0 --model z-ai/glm-5.3-flash --forms text=2,tool=2`
-  (costs cents; needs a go-ahead). Compare time, completion tokens and timeouts.
+- Done 2026-12-21: the 3 timed-out calls were unpinned (OpenRouter chose the endpoint per ask) and returned nothing.
+  GLM was slow in both forms: text 18-178 s (one 2 s under the limit), tool 33-171 s plus the 3 timeouts at 180 s.
+  Ten inputs cannot tell a slower function call from GLM's own spread.
+- The script now reads the rater's saved calls in either form and asks another model with `--ask-model`:
+  `uv run python scripts/replay_forced_tool_ab.py --rater 40 --gate 0 --ask-model z-ai/glm-5.3-flash --forms text=2,tool=2`
+  (about 40 min and under $1; needs a go-ahead). Compare time, completion tokens and timeouts.
 - If the function call is no slower, drop GLM from `MODEL_NAME_RATING_TEXT_REPLY`. Otherwise record the cause
   in requirements.md (Known open issues) and keep it in text.
 
@@ -35,9 +37,10 @@ The cause is not known. It may be longer thinking when GLM is made to call a fun
 On 2026-12-21 queries, location classify/guess, company identity, blacklist, repost, salary, pay estimate, evidence
 relocation and page sections moved from JSON in text to a forced function call, without the per-site replay
 comparison (requirements: Known open issues). Done: each site's saved calls asked in both forms, answers compared,
-and any site that answers worse moved back with its reason in `TEXT_REPLY_ALLOWED`. First step: extend
-`scripts/replay_forced_tool_ab.py` past the rater and gate fields (the Job Traces hold each call's prompt); the live
-replay costs cents and needs a go-ahead.
+and any site that answers worse moved back with its reason in `TEXT_REPLY_ALLOWED`. The script covers them since
+2026-12-21 (`OTHER_SITES`; queries, location guess, blacklist and page sections leave no Job Trace):
+`uv run python scripts/replay_forced_tool_ab.py --rater 0 --gate 0 --other 30 --forms text=2,tool=2`
+(about 10-15 min and under $0.50; needs a go-ahead).
 
 ## 3. Move the Job Location model to forced calls when it is wired in (queued 2026-12-21)
 
