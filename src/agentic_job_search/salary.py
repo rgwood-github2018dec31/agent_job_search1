@@ -73,7 +73,7 @@ from agentic_job_search.config import (
 from agentic_job_search.model_roles import model_for
 from agentic_job_search.preferences import RUN_DIR
 from agentic_job_search.text_budget import truncate_reported
-from agentic_job_search.triage import chat_openrouter, extract_json_object, generate_local
+from agentic_job_search.triage import UnusableToolCallError, chat_openrouter_tool, extract_json_object, generate_local
 
 logger = logging.getLogger(__name__)
 
@@ -273,7 +273,7 @@ good.
 
 Salary field: "{text}"
 {context}{location}
-Return ONLY a JSON object, no prose and no code fence:
+{answer_format}
 {{"kind": "<absent|floor_only|ceiling_only|single|range|unclassified>",
   "ranges": [
     {{"minimum": <number or null>,
@@ -307,6 +307,26 @@ Rules:
 - `quote` is copied from the text above, unchanged. Code checks the amounts against it and
   discards an answer whose quote it cannot find in the text, so give no amount you cannot quote.
 '''
+
+# The prompt's answer line differs by route: the remote model answers a forced function call, the local
+# fallback (no function calls) a JSON object in text. _PROMPT is formatted with this slot, filled per route.
+_ANSWER_FORMAT_SLOT = '<<answer format>>'
+_ANSWER_FORMAT_REMOTE = 'Call submit_salary with these arguments:'
+_ANSWER_FORMAT_LOCAL = 'Return ONLY a JSON object, no prose and no code fence:'
+_TOOL_NAME = 'submit_salary'
+_TOOL_DESCRIPTION = 'Submit the amounts the compensation text states.'
+_TOOL_PARAMETERS = {
+    'type': 'object', 'required': ['kind', 'ranges'],
+    'properties': {
+        'kind': {'type': 'string'},
+        # Vocabulary, bounds and the range/single rules are _coerce's, with messages naming the entry.
+        'ranges': {'type': ['array', 'null'], 'items': {
+            'type': 'object',
+            'properties': {'minimum': {'type': ['number', 'null']}, 'maximum': {'type': ['number', 'null']},
+                           'currency': {'type': ['string', 'null']}, 'period': {'type': ['string', 'null']},
+                           'applies_to': {'type': ['string', 'null']}, 'quote': {'type': ['string', 'null']}}}},
+    },
+}
 
 _cache: dict[str, Any] | None = None
 
@@ -678,10 +698,18 @@ async def _ask_model(prompt: str, text: str, stage_stats: dict | None) -> tuple[
     '''
     local_model = salary_local_fallback_model()
     try:
-        reply = await chat_openrouter(prompt, model=model_for('salary'))
+        try:
+            arguments, reply = await chat_openrouter_tool(
+                prompt.replace(_ANSWER_FORMAT_SLOT, _ANSWER_FORMAT_REMOTE), _TOOL_NAME, _TOOL_DESCRIPTION,
+                _TOOL_PARAMETERS, model=model_for('salary'))
+        except UnusableToolCallError as ex:
+            if stage_stats is not None:
+                stage_stats['cost'] = stage_stats.get('cost', 0.0) + ex.cost_usd
+            raise
         if stage_stats is not None:
             stage_stats['cost'] = stage_stats.get('cost', 0.0) + reply.cost_usd
-        result = reply.parse(lambda raw: _coerce(raw, text), f'salary classification of {text!r}')
+        result = reply.coerce_arguments(lambda raw: _coerce(raw, text), arguments,
+                                        f'salary classification of {text!r}')
         return result, reply.provider or 'openrouter', reply.model
     except Exception as remote_ex:
         remote_error = unwrap_exception(remote_ex)
@@ -690,7 +718,7 @@ async def _ask_model(prompt: str, text: str, stage_stats: dict | None) -> tuple[
         logger.warning(f'Salary classification of {text!r} on {model_for("salary")} failed ({remote_error}); '
                        f'asking the local fallback {local_model}')
     try:
-        content = await generate_local(prompt, model=local_model,
+        content = await generate_local(prompt.replace(_ANSWER_FORMAT_SLOT, _ANSWER_FORMAT_LOCAL), model=local_model,
                                        purpose_slug=LLM_LOCAL_PURPOSE_SALARY)
     except Exception as local_ex:
         raise RuntimeError(f'remote {model_for("salary")}: {remote_error}; local {local_model}: '
@@ -749,7 +777,7 @@ async def resolve_salary(extract: dict, stage_stats: dict | None = None,
 
     prompt = _PROMPT.format(
         text=text, context=f'\nCompensation lines from the posting body:\n"{context}"\n' if context else '',
-        location=location,
+        location=location, answer_format=_ANSWER_FORMAT_SLOT,
     )
     try:
         result, provider, model = await _ask_model(prompt, text, stage_stats)

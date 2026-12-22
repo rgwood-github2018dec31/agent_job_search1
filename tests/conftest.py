@@ -427,7 +427,7 @@ def stub_salary_classifier(monkeypatch):
     async def _no_network(*args, **kwargs):
         raise AssertionError('a unit test tried to reach the OpenRouter MCP server')
 
-    monkeypatch.setattr('agentic_job_search.salary.chat_openrouter', _no_network)
+    monkeypatch.setattr('agentic_job_search.salary.chat_openrouter_tool', _no_network)
 
 
 @pytest.fixture(autouse=True)
@@ -530,7 +530,7 @@ def stub_salary_estimator(monkeypatch):
 
     Counted and checked at teardown for the same reason as `stub_fx_fetch`: `estimate_salary`
     fails open, so a raising stub alone cannot fail a test. Tests exercising the estimator patch
-    `salary_estimate.chat_openrouter` (or `agent.estimate_salary`) themselves.
+    `salary_estimate.chat_openrouter_tool` (or `agent.estimate_salary`) themselves.
     '''
     calls: list = []
 
@@ -538,7 +538,7 @@ def stub_salary_estimator(monkeypatch):
         calls.append(prompt)
         raise ConnectionError('a unit test tried to reach the OpenRouter MCP server')
 
-    monkeypatch.setattr(salary_estimate, 'chat_openrouter', _recorded)
+    monkeypatch.setattr(salary_estimate, 'chat_openrouter_tool', _recorded)
     yield calls
     assert calls == [], f'a unit test asked the real model for {len(calls)} pay estimate(s)'
 

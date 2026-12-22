@@ -6,6 +6,7 @@ import pytest
 from agentic_job_search import config as config_module
 from agentic_job_search import extract_openrouter, model_roles, salary, triage
 from agentic_job_search.model_roles import SIDE_REMOTE, model_for
+from fakes import as_tool
 from utils_tools_n_agents_common.models import route_for
 
 LOCAL = config_module.MODEL_NAME_LOCAL_OPTION
@@ -155,7 +156,7 @@ async def test_salary_on_the_local_model_has_no_second_local_ask(monkeypatch):
         fallback_calls.append(kwargs.get('model'))
         raise RuntimeError('fallback asked')
 
-    monkeypatch.setattr(salary, 'chat_openrouter', failing_chat)
+    monkeypatch.setattr(salary, 'chat_openrouter_tool', as_tool(failing_chat))
     monkeypatch.setattr(salary, 'generate_local', no_fallback)
     with pytest.raises(RuntimeError, match='local model down'):
         await salary._ask_model('prompt', 'CA$100K', None)

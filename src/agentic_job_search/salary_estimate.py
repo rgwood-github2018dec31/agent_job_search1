@@ -42,7 +42,7 @@ from agentic_job_search.model_roles import model_for
 from agentic_job_search.preferences import RUN_DIR
 from agentic_job_search.salary import SALARY_CURRENCIES, SALARY_PERIODS, salary_facts_of
 from agentic_job_search.text_budget import snippet, truncate_reported_middle
-from agentic_job_search.triage import chat_openrouter
+from agentic_job_search.triage import UnusableToolCallError, chat_openrouter_tool
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +77,7 @@ Posting text:
 {body}
 >>>
 
-Return ONLY a JSON object, no prose and no code fence:
+Call submit_salary_estimate with these arguments:
 {{"can_estimate": <true|false>,
   "minimum": <number or null>,
   "maximum": <number or null>,
@@ -98,6 +98,18 @@ Rules:
   not say enough to place the role (no location, no seniority, a vague or multi-country
   opening). Use it freely: a missing estimate costs nothing, a baseless one misleads.
 '''
+
+_TOOL_NAME = 'submit_salary_estimate'
+_TOOL_DESCRIPTION = 'Submit the estimated base pay range, or can_estimate: false.'
+_TOOL_PARAMETERS = {
+    'type': 'object', 'required': ['can_estimate'],
+    'properties': {
+        'can_estimate': {'type': 'boolean'},
+        'minimum': {'type': ['number', 'null']}, 'maximum': {'type': ['number', 'null']},
+        'currency': {'type': ['string', 'null']}, 'period': {'type': ['string', 'null']},
+        'basis': {'type': ['string', 'null']},
+    },
+}
 
 _RETIRED_NOTE = ', '.join(f'{old} (now {new})' for old, new in RETIRED_CURRENCIES.items())
 
@@ -208,10 +220,12 @@ async def estimate_salary(
         body, SALARY_ESTIMATE_TEXT_MAX_CHARS, f'salary estimate input for {candidate_reference(candidate)}'
     ))
     try:
-        reply = await chat_openrouter(prompt, model=model_for('salary_estimate'))
-        answer = reply.parse(what=f'salary estimate for {candidate_reference(candidate)}')
-        result = reply.parse(_coerce, f'salary estimate for {candidate_reference(candidate)}')
+        answer, reply = await chat_openrouter_tool(prompt, _TOOL_NAME, _TOOL_DESCRIPTION, _TOOL_PARAMETERS,
+                                                   model=model_for('salary_estimate'))
+        result = reply.coerce_arguments(_coerce, answer, f'salary estimate for {candidate_reference(candidate)}')
     except Exception as ex:
+        if stage_stats is not None and isinstance(ex, UnusableToolCallError):
+            stage_stats['cost'] = stage_stats.get('cost', 0.0) + ex.cost_usd
         logger.warning(
             f"Salary estimate failed for {candidate_reference(candidate)} ({candidate.get('company')} — "
             f"{candidate.get('title')}), showing none: {unwrap_exception(ex)}"
