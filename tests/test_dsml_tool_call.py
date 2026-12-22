@@ -199,8 +199,8 @@ TEXT_REPLY_ALLOWED = {
     ('triage.py', 'rate_with_openrouter'): 'MODEL_NAME_RATING_TEXT_REPLY: GLM times out as a function call (queue)',
     ('salary.py', '_ask_model'): 'measured: worse as a forced call (replays 2026-12-21, 2026-12-22)',
     ('tools_generic.py', '_repost_match_openrouter'): 'measured: invented a match as a forced call (replays 2026-12-21, 2026-12-22)',
-    ('location_model.py', 'ask'): 'replay only, not wired in; converts when wired (queue)',
-    ('location_model.py', 'adjudicate'): 'replay only, not wired in; converts when wired (queue)',
+    ('location_model.py', 'ask'): 'replay only, not wired in; converts when wired (module docstring)',
+    ('location_model.py', 'adjudicate'): 'replay only, not wired in; converts when wired (module docstring)',
 }
 
 

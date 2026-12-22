@@ -4,6 +4,11 @@ Replaces `relocation` + `residency_scope` + the anchor location as the geographi
 (docs/requirements.md: Ask Location Model, Decide Location Eligibility, Adjudicate Location). Until it is
 wired in, only scripts/replay_location_model.py calls it.
 
+`ask` and `adjudicate` still ask JSON in text, allowed only as replay code (`TEXT_REPLY_ALLOWED` in
+tests/test_dsml_tool_call.py). Wiring them in means moving both to `chat_openrouter_tool` with a schema and
+replaying them in both forms first (`scripts/replay_forced_tool_ab.py`): on 2026-12-21 the repost check and the
+salary reading answered worse as forced calls and moved back to text.
+
 A job has one or more OPTIONS ("office in Leuven OR remote from any European country"). Each option has
 a workplace type, the places the holder must attend (working locations) and the places the company can
 employ the holder in (employment locations). The model reads these off the page with a quote per entry;

@@ -31,10 +31,3 @@ The cause is not known. It may be longer thinking when GLM is made to call a fun
   (about 40 min and under $1; needs a go-ahead). Compare time, completion tokens and timeouts.
 - If the function call is no slower, drop GLM from `MODEL_NAME_RATING_TEXT_REPLY`. Otherwise record the cause
   in requirements.md (Known open issues) and keep it in text.
-
-## 2. Move the Job Location model to forced calls when it is wired in (queued 2026-12-21)
-
-`location_model.ask` and `adjudicate` still ask JSON in text; they run only in `scripts/replay_location_model.py`.
-Converting them now would change what that replay compares. Done: both ask `chat_openrouter_tool` with a schema, and
-their entries leave `TEXT_REPLY_ALLOWED` in tests/test_dsml_tool_call.py. First step: when the model is wired into
-Stage 2.
