@@ -42,7 +42,15 @@ and any site that answers worse moved back with its reason in `TEXT_REPLY_ALLOWE
 `uv run python scripts/replay_forced_tool_ab.py --rater 0 --gate 0 --other 30 --forms text=2,tool=2`
 (about 10-15 min and under $0.50; needs a go-ahead).
 
-## 3. Move the Job Location model to forced calls when it is wired in (queued 2026-12-21)
+## 3. Compare qwen4 with DeepSeek on the rater and the moved sites (queued 2026-12-21)
+
+The user asked for a qwen4 comparison. It was stopped after about 2 minutes so it would not compete with the
+user's live run for Ollama. It is local, so it costs nothing, and it never touches the account. Run it when no
+job-search run is going (about 30-60 min):
+`uv run python scripts/replay_forced_tool_ab.py --rater 20 --gate 0 --other 10 --ask-model qwen4:35b-a3b-nvfp4 --forms text=1,tool=1 --concurrent 2`
+Each site's report line "differ from the run" counts qwen4's answers that differ from the one DeepSeek gave in the run.
+
+## 4. Move the Job Location model to forced calls when it is wired in (queued 2026-12-21)
 
 `location_model.ask` and `adjudicate` still ask JSON in text; they run only in `scripts/replay_location_model.py`.
 Converting them now would change what that replay compares. Done: both ask `chat_openrouter_tool` with a schema, and
