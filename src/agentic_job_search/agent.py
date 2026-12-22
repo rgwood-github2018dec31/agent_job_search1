@@ -269,6 +269,7 @@ from agentic_job_search.triage import (
     preflight_local_model,
     rate_with_ollama,
     rate_with_openrouter,
+    tool_call_health,
     triage_job_fit,
     triage_rejects,
 )
@@ -2051,6 +2052,21 @@ def assess_run_health(funnel: dict) -> list[str]:
             f'answer, a fallback rated them. First error: {snippet(funnel.get("rating_fallback_first") or "")}'
         )
 
+    # 1e. Forced function calls that stayed unusable after an endpoint retry, per call site. On
+    #     2026-12-20 26 gate-field answers and 4 role-language estimates were lost to replies whose
+    #     arguments did not parse, and only the rater's share reached the summary (1d above).
+    tool_calls = funnel.get('tool_call_health') or {}
+    if unusable := tool_calls.get('unusable'):
+        first = tool_calls.get('unusable_first') or {}
+        sites = ', '.join(f'{site} {count}' for site, count in sorted(unusable.items(), key=lambda kv: -kv[1]))
+        first_site = max(unusable, key=unusable.get)
+        alerts.append(f'UNUSABLE TOOL CALLS {sum(unusable.values())} ({sites}): those answers were lost or went '
+                      f'to a fallback. First error ({first_site}): {snippet(first.get(first_site) or "")}')
+    if recovered := tool_calls.get('dsml_recoveries'):
+        providers = ', '.join(f'{provider} {count}' for provider, count in sorted(recovered.items()))
+        alerts.append(f'LEAKED DSML RECOVERED {sum(recovered.values())} time(s) ({providers}): the endpoint left '
+                      "DeepSeek's own tool-call markup in the arguments; the answers were read from it")
+
     # 2. A dead region axis: two regions returning the same jobs is not "the query is exhausted".
     for query, overlap in (funnel.get('region_overlap') or {}).items():
         if overlap >= REGION_OVERLAP_ALERT_THRESHOLD:
@@ -2088,6 +2104,7 @@ def attach_run_health(funnel: dict) -> list[str]:
     Telegram (2026-09-02) -- in the one branch where the alerts matter most. An alert that reaches
     neither the audit log nor the user is the most-repeated bug in this project.
     """
+    funnel['tool_call_health'] = tool_call_health()
     alerts = assess_run_health(funnel)
     funnel['health_alerts'] = alerts
     for alert in alerts:

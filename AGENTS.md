@@ -178,6 +178,7 @@ src/agentic_job_search/
   scrape_openrouter.py            # Stage 1b: OpenRouter function-calling scraper loop (default path)
   snapshot_prune.py               # Stage 1b: drops the job detail pane, then prunes the snapshot to SCRAPER_SNAPSHOT_PRUNE_LEVEL (chrome/cards/no_cards), then notes a pending chip selection
   extract_openrouter.py           # Page text in, one submit_job_extract out (the model has no browser)
+  dsml_tool_call.py               # Recover Leaked DSML Tool Call: a DeepSeek forced call read from the DSML markup an endpoint left in its arguments
   evidence.py                     # Verify Source Reference: a prediction stands only on a citation found in its input
   pdf_ocr.py                      # OCR Scanned PDF: a PDF with no text layer is rendered and read by a local vision model, labelled locally
   posting_age.py                  # Read Posting Age: a cited model quote of the header's age when the strict regex is unsure
@@ -243,6 +244,7 @@ tests/
   test_linkedin_page.py           # Page capture, archive, clutter removal, unknown-section decisions
   test_cache_io.py                # cache_io fail-open contract: missing/empty/unreadable/non-mapping loads, unwritable saves
   test_linkedin_session.py        # Session check, the signed-out run gate, Telegram message split
+  test_dsml_tool_call.py          # Leaked DSML recovery; the endpoint drop for an unusable forced call; their run-health lines
   test_evidence.py                # Citation matching, LLM relocation, rejection
   test_role_languages_estimate.py # Estimate Role Languages: citation, cache, failure; the location gate branch it decides
   test_posting_age.py             # Read Posting Age: strict shapes, the uncertain cue, cited model answer checks

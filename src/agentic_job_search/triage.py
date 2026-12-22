@@ -10,6 +10,7 @@ lives in utils_tools_n_agents_common.mcp_client, shared with agent_meta1 and
 agent_stock_trends1.
 '''
 
+import collections
 import dataclasses
 import json
 import logging
@@ -44,6 +45,7 @@ from agentic_job_search.config import (
     RATING_TEMPERATURE,
     TRIAGE_THRESHOLD,
 )
+from agentic_job_search.dsml_tool_call import DsmlParseError, has_dsml, is_deepseek, parse_dsml_invoke
 from agentic_job_search.endpoint_pin import endpoint_failed, http_status_of, routing_for
 from agentic_job_search.text_budget import quote_for_error
 
@@ -162,6 +164,8 @@ class ChatReply:
     confidence: int | None = None
     # The function calls the model made, as the server returned them; empty for a text answer.
     tool_calls: list = field(default_factory=list)
+    # The endpoint routing the call was sent with (endpoint_pin.routing_for at the time); {} unpinned.
+    routing: dict = field(default_factory=dict)
 
     def describe(self) -> str:
         '''The call's metadata in one line, for log lines and exception messages.'''
@@ -191,11 +195,41 @@ class ChatReply:
         Raises UnusableToolCallError naming what is wrong (no call, another function, arguments that
         are not a JSON object or break the schema), with the call's metadata and the raw arguments.
         '''
-        def unusable(problem: str, raw: str) -> UnusableToolCallError:
+        return self.tool_arguments_with_source(name, parameters)[0]
+
+    def tool_arguments_with_source(self, name: str, parameters: dict) -> tuple[dict, str]:
+        '''tool_arguments, with the raw arguments when they were recovered from leaked DSML ('' otherwise).
+
+        Only after the regular parse or schema check failed, and only for a DeepSeek model, the
+        arguments are read from the DSML markup the endpoint left in them (Recover Leaked DSML Tool
+        Call, dsml_tool_call). The recovered arguments pass the same schema check, or the regular
+        failure is raised with the DSML failure added.
+        '''
+        try:
+            return self._strict_tool_arguments(name, parameters), ''
+        except UnusableToolCallError as ex:
+            raw = ex.raw_arguments
+            if not (ex.recoverable and is_deepseek(self.model, self.requested_model) and has_dsml(raw)):
+                raise
+            try:
+                arguments, invokes = parse_dsml_invoke(raw, name)
+                jsonschema.validate(arguments, parameters)
+            except (DsmlParseError, jsonschema.ValidationError) as dsml_ex:
+                problem = (dsml_ex.message if isinstance(dsml_ex, jsonschema.ValidationError) else str(dsml_ex))
+                raise UnusableToolCallError(f'{ex} — and the leaked DSML could not stand in: {problem}',
+                                            cost_usd=self.cost_usd, raw_arguments=raw) from dsml_ex
+            logger.warning(f'{name} arguments recovered from leaked DSML ({self.describe()}; '
+                           f'{invokes} invoke(s) of {name}, the last one used): the regular parse failed with {ex}')
+            _dsml_recoveries[self.provider or '?'] += 1
+            return arguments, raw
+
+    def _strict_tool_arguments(self, name: str, parameters: dict) -> dict:
+        def unusable(problem: str, raw: str, recoverable: bool = False) -> UnusableToolCallError:
             return UnusableToolCallError(
                 f'OpenRouter {name} call unusable: {problem} — {self.describe()}; '
                 f'arguments: {quote_for_error(raw, f"{name} arguments from {self.model}")!r}',
-                cost_usd=self.cost_usd)
+                cost_usd=self.cost_usd, raw_arguments=raw if isinstance(raw, str) else json.dumps(raw),
+                recoverable=recoverable)
         calls = [c.get('function') or {} for c in self.tool_calls if isinstance(c, dict)]
         if not calls:
             raise unusable('the model answered in text and called no function', self.content)
@@ -206,23 +240,42 @@ class ChatReply:
         try:
             arguments = json.loads(raw) if isinstance(raw, str) else raw
         except json.JSONDecodeError as ex:
-            raise unusable(f'arguments are not JSON ({ex})', raw) from ex
+            raise unusable(f'arguments are not JSON ({ex})', raw, recoverable=True) from ex
         if not isinstance(arguments, dict):
-            raise unusable(f'arguments are a {type(arguments).__name__}, not an object', str(raw))
+            raise unusable(f'arguments are a {type(arguments).__name__}, not an object', str(raw), recoverable=True)
         try:
             jsonschema.validate(arguments, parameters)
         except jsonschema.ValidationError as ex:
             where = '/'.join(str(part) for part in ex.absolute_path) or '(top level)'
-            raise unusable(f'arguments break the schema at {where}: {ex.message}', str(raw)) from ex
+            raise unusable(f'arguments break the schema at {where}: {ex.message}', str(raw),
+                           recoverable=isinstance(raw, str)) from ex
         return arguments
 
 
 class UnusableToolCallError(ValueError):
     '''A complete reply to a forced function call that holds no usable call (ChatReply.tool_arguments).'''
 
-    def __init__(self, message: str, cost_usd: float = 0.0):
+    def __init__(self, message: str, cost_usd: float = 0.0, raw_arguments: str = '', recoverable: bool = False):
         super().__init__(message)
         self.cost_usd = cost_usd   # the call was paid for all the same
+        self.raw_arguments = raw_arguments
+        # The one call to the function was there, but its arguments did not parse or broke the schema:
+        # the case leaked DSML can explain (dsml_tool_call). Not for no call or the wrong function.
+        self.recoverable = recoverable
+
+
+# Recover Leaked DSML Tool Call: recoveries this run, per provider, for the run health.
+_dsml_recoveries: collections.Counter[str] = collections.Counter()
+# Forced function calls that stayed unusable (after any recovery and endpoint retry), per call site.
+_unusable_tool_calls: collections.Counter[str] = collections.Counter()
+_unusable_tool_call_first: dict[str, str] = {}
+
+
+def tool_call_health() -> dict:
+    '''This run's forced-call trouble, for assess_run_health: DSML recoveries per provider and
+    unusable calls per call site with the first error of each.'''
+    return {'dsml_recoveries': dict(_dsml_recoveries), 'unusable': dict(_unusable_tool_calls),
+            'unusable_first': dict(_unusable_tool_call_first)}
 
 
 def _field(data: dict, key: str, kinds: type | tuple[type, ...], raw: str) -> Any:
@@ -299,27 +352,48 @@ async def chat_openrouter_tool(
     tools = [{'type': 'function', 'function': {'name': tool_name, 'description': tool_description,
                                                'parameters': parameters}}]
     tool_choice = {'type': 'function', 'function': {'name': tool_name}}
-    started = time.monotonic()
     trace = {'transport': 'openrouter', 'call_site': call_site, 'model': model, 'system': system, 'prompt': prompt,
              'tool': tool_name}
-    try:
-        reply = await _chat_openrouter(prompt, system, model, max_tokens, timeout_seconds, temperature,
-                                       tools=tools, tool_choice=tool_choice)
-    except Exception as ex:
-        job_trace.record('llm_call', **trace, error=unwrap_exception(ex), seconds=round(time.monotonic() - started, 2))
-        raise
-    seconds = round(time.monotonic() - started, 2)
-    served = {'served_model': reply.model, 'provider': reply.provider, 'quantization': reply.served_quantization,
-              'finish_reason': reply.finish_reason, 'usage': reply.usage, 'cost_usd': reply.cost_usd,
-              'seconds': seconds}
-    try:
-        arguments = reply.tool_arguments(tool_name, parameters)
-    except UnusableToolCallError as ex:
-        job_trace.record('llm_call', **trace, **served, reply=reply.content, tool_calls=reply.tool_calls,
-                         error=unwrap_exception(ex))
-        raise
+    retried = False
+    discarded_cost = 0.0   # an unusable call asked again on another endpoint: paid all the same
+    while True:
+        started = time.monotonic()
+        try:
+            reply = await _chat_openrouter(prompt, system, model, max_tokens, timeout_seconds, temperature,
+                                           tools=tools, tool_choice=tool_choice)
+        except Exception as ex:
+            job_trace.record('llm_call', **trace, error=unwrap_exception(ex),
+                             seconds=round(time.monotonic() - started, 2))
+            raise
+        seconds = round(time.monotonic() - started, 2)
+        served = {'served_model': reply.model, 'provider': reply.provider, 'quantization': reply.served_quantization,
+                  'finish_reason': reply.finish_reason, 'usage': reply.usage, 'cost_usd': reply.cost_usd,
+                  'seconds': seconds}
+        try:
+            arguments, recovered_from = reply.tool_arguments_with_source(tool_name, parameters)
+            break
+        except UnusableToolCallError as ex:
+            job_trace.record('llm_call', **trace, **served, reply=reply.content, tool_calls=reply.tool_calls,
+                             error=unwrap_exception(ex))
+            # A forced call whose arguments do not parse, break the schema or call another function is
+            # the endpoint's fault as much as an answer in text is (2026-11-12): on 2026-12-20
+            # siliconflow/fp8 stayed pinned through 70 such replies. Dropped, and the call asked once more.
+            # An answer in text (no tool_calls) was already dropped and asked again in _chat_openrouter.
+            if not retried and reply.tool_calls and endpoint_failed(model, reply.routing, ex):
+                discarded_cost += reply.cost_usd
+                retried = True
+                continue
+            _unusable_tool_calls[call_site] += 1
+            _unusable_tool_call_first.setdefault(call_site, str(ex))
+            if discarded_cost:
+                ex.cost_usd += discarded_cost
+            raise
+    if recovered_from:
+        # The raw arguments, DSML and all, beside the recovered answer recorded below.
+        job_trace.record('dsml_recovery', call_site=call_site, tool=tool_name, provider=reply.provider,
+                         raw_arguments=recovered_from)
     confidence = arguments.pop(shadow.CONFIDENCE_KEY, None) if shadowing else None
-    reply = dataclasses.replace(reply, confidence=confidence)
+    reply = dataclasses.replace(reply, confidence=confidence, cost_usd=reply.cost_usd + discarded_cost)
     answer = json.dumps(arguments, ensure_ascii=False)
     if shadowing:
         shadow.enqueue(call_site=call_site, system=system, prompt=shadow.as_text_request(prompt, tool_name, parameters),
@@ -446,6 +520,7 @@ async def _chat_openrouter(
         served_quantization=str(data.get('served_quantization') or ''),
         finish_reason=str(data.get('finish_reason') or ''), usage=usage if isinstance(usage, dict) else {},
         tool_calls=data.get('tool_calls') or [],
+        routing=routing,
     )
     # Checked BEFORE the content test, and regardless of whether content is empty: a truncated
     # non-empty body is the case that used to reach the JSON parser disguised as a parse failure.
