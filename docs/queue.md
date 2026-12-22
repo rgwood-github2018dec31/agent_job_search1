@@ -43,3 +43,19 @@ flag (the user's choice), so the command is the plain one:
 - Revert `config.MODEL_NAME_SCRAPER` to `MODEL_NAME_SCRAPER_LOCAL_QWEN4` and drop the TEMPORARY comment above it.
 - Compare Stage 1b minutes, cost and `Stage 1b yield` lines with run-2026-12-15_122057 (qwen4) and
   run-2026-12-11_155525 (DeepSeek), and remove this entry.
+
+## 3. Replay the sites moved to forced calls in both forms (queued 2026-12-21)
+
+On 2026-12-21 queries, location classify/guess, company identity, blacklist, repost, salary, pay estimate, evidence
+relocation and page sections moved from JSON in text to a forced function call, without the per-site replay
+comparison (requirements: Known open issues). Done: each site's saved calls asked in both forms, answers compared,
+and any site that answers worse moved back with its reason in `TEXT_REPLY_ALLOWED`. First step: extend
+`scripts/replay_forced_tool_ab.py` past the rater and gate fields (the Job Traces hold each call's prompt); the live
+replay costs cents and needs a go-ahead.
+
+## 4. Move the Job Location model to forced calls when it is wired in (queued 2026-12-21)
+
+`location_model.ask` and `adjudicate` still ask JSON in text; they run only in `scripts/replay_location_model.py`.
+Converting them now would change what that replay compares. Done: both ask `chat_openrouter_tool` with a schema, and
+their entries leave `TEXT_REPLY_ALLOWED` in tests/test_dsml_tool_call.py. First step: when the model is wired into
+Stage 2.

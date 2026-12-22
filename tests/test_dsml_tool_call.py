@@ -190,3 +190,33 @@ def test_the_run_health_names_unusable_calls_and_dsml_recoveries():
     assert any(a.startswith('UNUSABLE TOOL CALLS 4 (ask_field 3, _ask 1)') and 'arguments are not JSON' in a
                for a in alerts)
     assert any(a.startswith('LEAKED DSML RECOVERED 5 time(s) (SiliconFlow 5)') for a in alerts)
+
+
+# Every structured answer from a remote model is a forced function call (the user's rule, 2026-12-21).
+# Text answers only where a reason is written here; a new chat_openrouter call fails this test.
+TEXT_REPLY_ALLOWED = {
+    ('agent.py', '_reference_summary_from'): 'the ideal-role profile is prose, not data',
+    ('triage.py', 'rate_with_openrouter'): 'MODEL_NAME_RATING_TEXT_REPLY: GLM times out as a function call (queue)',
+    ('location_model.py', 'ask'): 'replay only, not wired in; converts when wired (queue)',
+    ('location_model.py', 'adjudicate'): 'replay only, not wired in; converts when wired (queue)',
+}
+
+
+def test_no_structured_answer_is_asked_as_json_in_text():
+    import ast
+    from pathlib import Path
+
+    source_dir = Path(triage.__file__).parent
+    found = set()
+    for path in sorted(source_dir.glob('*.py')):
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        for function in ast.walk(tree):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(function):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                        and node.func.id == 'chat_openrouter'):
+                    found.add((path.name, function.name))
+    assert found == set(TEXT_REPLY_ALLOWED), (
+        'a chat_openrouter (JSON in text) call site was added or removed; ask a structured answer with '
+        f'chat_openrouter_tool, or list the site with its reason. Found: {sorted(found)}')

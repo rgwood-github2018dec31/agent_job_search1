@@ -74,7 +74,7 @@ from agentic_job_search.model_roles import model_for
 from agentic_job_search.salary import mentions_pay
 from agentic_job_search.scrape_openrouter import parse_evaluate_result
 from agentic_job_search.text_budget import normalize_whitespace, snippet, truncate_reported, truncate_reported_middle
-from agentic_job_search.triage import chat_openrouter
+from agentic_job_search.triage import UnusableToolCallError, chat_openrouter_tool
 
 logger = logging.getLogger(__name__)
 
@@ -676,9 +676,21 @@ def _classify_prompt(candidate: dict, samples: list[tuple[str, str]]) -> str:
         f'For every remove=true, "quote" must copy the words of that block that show what it is '
         f'(e.g. "Try Premium for free"); code looks the quote up in the block and keeps any block '
         f'whose quote it cannot find.\n\n'
-        f'Respond with ONLY a JSON object: {{"decisions": [{{"block": <number>, "remove": <true|false>, '
-        f'"reason": "<a few words>", "quote": "<words copied from the block, for remove=true>"}}]}}'
+        f'Call submit_section_decisions with one decision per block: its number, remove (true or '
+        f'false), a reason of a few words, and for remove=true the quote.'
     )
+
+
+_CLASSIFY_TOOL_NAME = 'submit_section_decisions'
+_CLASSIFY_TOOL_DESCRIPTION = 'Submit, for each numbered block, whether to remove it as clutter.'
+# Each decision is checked on its own below, so one malformed verdict costs only its block.
+_CLASSIFY_TOOL_PARAMETERS = {
+    'type': 'object', 'required': ['decisions'],
+    'properties': {'decisions': {'type': 'array', 'items': {
+        'type': 'object', 'required': ['block', 'remove'],
+        'properties': {'block': {'type': 'integer'}, 'remove': {'type': 'boolean'}, 'reason': {'type': 'string'},
+                       'quote': {'type': 'string'}}}}},
+}
 
 
 async def decide_unknown_blocks(soup: BeautifulSoup, candidate: dict, stage_stats: dict | None) -> list[dict]:
@@ -700,17 +712,15 @@ async def decide_unknown_blocks(soup: BeautifulSoup, candidate: dict, stage_stat
             norm(by_signature[sig][0].get_text(' ')), PAGE_SECTION_SAMPLE_MAX_CHARS,
             f'unknown page section {sig!r} shown to the classifier')) for sig in unseen]
         try:
-            reply = await chat_openrouter(_classify_prompt(candidate, samples), model=model_for('page_sections'))
+            arguments, reply = await chat_openrouter_tool(
+                _classify_prompt(candidate, samples), _CLASSIFY_TOOL_NAME, _CLASSIFY_TOOL_DESCRIPTION,
+                _CLASSIFY_TOOL_PARAMETERS, model=model_for('page_sections'))
             if stage_stats is not None:
                 stage_stats['cost'] += reply.cost_usd
-
-            def decisions_of(raw: dict) -> list:
-                if not isinstance(raw.get('decisions'), list):
-                    raise ValueError(f'"decisions" is {type(raw.get("decisions")).__name__}, not a list')
-                return raw['decisions']
-
-            verdicts = reply.parse(decisions_of, f'page-section classification for {candidate_reference(candidate)}')
+            verdicts = arguments['decisions']
         except Exception as ex:
+            if stage_stats is not None and isinstance(ex, UnusableToolCallError):
+                stage_stats['cost'] += ex.cost_usd
             logger.warning(
                 f'Page-section classification failed for {candidate_reference(candidate)} '
                 f'({unwrap_exception(ex)}) — keeping {len(unseen)} unknown section(s): {unseen}'

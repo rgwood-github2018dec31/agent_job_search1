@@ -21,7 +21,7 @@ from agentic_job_search.config import (
 )
 from agentic_job_search.scrape_openrouter import _guard_call
 from bs4 import BeautifulSoup
-from fakes import chat_reply
+from fakes import as_tool, chat_reply
 
 JOB_ID = '4415518989'
 LOGO_URL = 'https://media.licdn.com/dms/image/logo-acme.png'
@@ -282,7 +282,7 @@ def _classifier(monkeypatch, decisions: dict, calls: list, quote=lambda sig: sig
                     for i, sig in enumerate(numbered, 1)]
         return chat_reply(json.dumps({'decisions': verdicts}), 0.001)
 
-    monkeypatch.setattr(lp, 'chat_openrouter', fake_chat)
+    monkeypatch.setattr(lp, 'chat_openrouter_tool', as_tool(fake_chat))
 
 
 async def test_a_removal_whose_quote_is_not_in_the_block_is_kept(monkeypatch):
@@ -338,7 +338,7 @@ async def test_a_classifier_failure_keeps_everything_and_caches_nothing(monkeypa
     async def down(*args, **kwargs):
         raise RuntimeError('OpenRouter chat failed: 503')
 
-    monkeypatch.setattr(lp, 'chat_openrouter', down)
+    monkeypatch.setattr(lp, 'chat_openrouter_tool', as_tool(down))
     soup = _cleaned()
     with caplog.at_level(logging.WARNING):
         removed = await lp.decide_unknown_blocks(soup, _candidate(), None)

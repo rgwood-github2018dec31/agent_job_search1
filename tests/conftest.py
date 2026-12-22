@@ -629,7 +629,7 @@ def _isolated_linkedin_page(monkeypatch, tmp_path):
         raise AssertionError('a unit test tried to reach the page-section classifier')
 
     monkeypatch.setattr(linkedin_page, '_http_get', _no_fetch)
-    monkeypatch.setattr(linkedin_page, 'chat_openrouter', _no_classifier)
+    monkeypatch.setattr(linkedin_page, 'chat_openrouter_tool', _no_classifier)
 
 
 @pytest.fixture(autouse=True)
