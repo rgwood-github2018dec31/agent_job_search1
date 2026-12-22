@@ -549,7 +549,10 @@ MODEL_NAME_PAGE_SECTIONS = MODEL_NAME_SINGLE_TURN
 MODEL_NAME_SCRAPER_LOCAL_QWEN3_6 = 'qwen3.6:35b-mlx'
 MODEL_NAME_SCRAPER_LOCAL_QWEN4 = 'qwen4:35b-a3b-nvfp4'
 MODEL_NAME_SCRAPER_REMOTE_DEEPSEEK4_1_FLASH = 'deepseek/deepseek-v4.1-flash-1214'
-MODEL_NAME_SCRAPER = MODEL_NAME_SCRAPER_LOCAL_QWEN4
+# The user's decision (2026-12-21, after the comparison in docs/requirements.md, Scrape Job Postings): Stage 1b
+# stays on the remote DeepSeek, about 20 min against qwen4's 43-50, for about $0.08 a run. Do not switch it back
+# to the local model without the user asking.
+MODEL_NAME_SCRAPER = MODEL_NAME_SCRAPER_REMOTE_DEEPSEEK4_1_FLASH
 # The OpenRouter scraper a local MODEL_NAME_SCRAPER hands over to: for the whole run when the local
 # model is not available at run start (Preflight Local Model), and for each query the local loop
 # failed. Its reasons are the DeepSeek paragraph above (~$0.06 per query, against Haiku's fallback).

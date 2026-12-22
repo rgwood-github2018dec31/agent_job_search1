@@ -34,6 +34,11 @@ about how long it takes and what it costs, and wait for the user to say go. An a
 lists the run is not that go-ahead: on 2026-11-10 a verification run started from a plan step,
 mentioned only after launch, and the user, unaware, started their own run into its lock.
 
+**A user's answer that changes or contradicts a queued item rewrites that item at once**, in the same turn.
+Before carrying out a queue item, check it against what the user decided since it was written. On 2026-12-21 the
+user answered "keep Stage 1b on DeepSeek"; the answer stayed in the chat, the queue item still said "revert", and
+"do queue 2" then reverted it.
+
 **A setting the user chooses for "the next run" is written down at once, as the exact command, in
 [docs/queue.md](docs/queue.md).** Whoever starts the next run reads that file first, and removes
 the entry once the run is going. On 2026-12-08 the user asked for `--scraper-model` qwen4 on the
