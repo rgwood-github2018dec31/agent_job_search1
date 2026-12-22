@@ -276,12 +276,12 @@ Salary field: "{text}"
 Call submit_salary with these arguments:
 {{"kind": "<absent|floor_only|ceiling_only|single|range|unclassified>",
   "ranges": [
-    {{"minimum": <number or null>,
+    {{"quote": "<the words of the text above that state these amounts, copied as written>",
+      "minimum": <number or null>,
       "maximum": <number or null>,
       "currency": "<ISO code such as CAD, EUR, GBP, PLN, or empty>",
       "period": "<year|month|week|day|hour, or empty>",
-      "applies_to": "<the region, location or tier this range is for, as written, or empty>",
-      "quote": "<the words of the text above that state these amounts, copied as written>"}}
+      "applies_to": "<the region, location or tier this range is for, as written, or empty>"}}
   ]}}
 
 Rules:
@@ -317,9 +317,13 @@ _TOOL_PARAMETERS = {
         # Vocabulary, bounds and the range/single rules are _coerce's, with messages naming the entry.
         'ranges': {'type': ['array', 'null'], 'items': {
             'type': 'object',
-            'properties': {'minimum': {'type': ['number', 'null']}, 'maximum': {'type': ['number', 'null']},
+            # The quote first, so the amounts are read off the words copied (2026-12-21: with it last, the
+            # forced call read a dollar posting as EUR twice and dropped a bound once; replay
+            # forced-tool-ab-20261221-202235).
+            'properties': {'quote': {'type': ['string', 'null']},
+                           'minimum': {'type': ['number', 'null']}, 'maximum': {'type': ['number', 'null']},
                            'currency': {'type': ['string', 'null']}, 'period': {'type': ['string', 'null']},
-                           'applies_to': {'type': ['string', 'null']}, 'quote': {'type': ['string', 'null']}}}},
+                           'applies_to': {'type': ['string', 'null']}}}},
     },
 }
 

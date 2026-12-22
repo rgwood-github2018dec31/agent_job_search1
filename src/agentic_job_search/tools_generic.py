@@ -856,16 +856,25 @@ def _repost_match_prompt(new_posting: dict, priors: list[dict]) -> str:
         'If you are not sure, answer with an empty string. The two mistakes are not equal: a match '
         'you miss costs one duplicate notification, while a match you invent hides a real job from '
         'the user entirely.\n\n'
-        'Call submit_repost_match with same_as_job_id (the job_id of the matching PRIOR POSTING '
-        'above, copied exactly, or an empty string if none matches) and reason (one short sentence).'
+        f'{REPOST_ANSWER_INSTRUCTIONS}'
     )
+
+
+# The reason comes first, so the comparison is written before the answer (2026-12-21: with the job_id first,
+# DeepSeek matched a Senior role to a different Staff role at the same company on both asks, where its text
+# answer, which wrote more before deciding, did not; replay forced-tool-ab-20261221-202235).
+REPOST_ANSWER_INSTRUCTIONS = (
+    'Call submit_repost_match with reason first: one or two sentences comparing the NEW posting with the '
+    'closest prior posting (title, seniority, responsibilities, client). Then same_as_job_id: the job_id of '
+    'the matching PRIOR POSTING above, copied exactly, or an empty string if none matches.'
+)
 
 
 _REPOST_TOOL_NAME = 'submit_repost_match'
 _REPOST_TOOL_DESCRIPTION = 'Submit the job_id of the prior posting the new one re-advertises, or an empty string.'
 _REPOST_TOOL_PARAMETERS = {
-    'type': 'object', 'required': ['same_as_job_id', 'reason'],
-    'properties': {'same_as_job_id': {'type': 'string'}, 'reason': {'type': 'string'}},
+    'type': 'object', 'required': ['reason', 'same_as_job_id'],
+    'properties': {'reason': {'type': 'string'}, 'same_as_job_id': {'type': 'string'}},
 }
 
 

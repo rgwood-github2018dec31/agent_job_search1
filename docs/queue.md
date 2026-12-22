@@ -42,8 +42,8 @@ sites worse:
 - Salary: twice EUR for a dollar posting, once an upper bound dropped, once unparseable. Text had none of these.
 The tool form writes fewer tokens (repost 269 vs 376), as the rater did before `reasoning` moved ahead of `rating`.
 Done: `reason` first in the repost schema and the `quote` first in each salary range, then
-`uv run python scripts/replay_forced_tool_ab.py --rater 0 --gate 0 --other 30 --forms text=2,tool=2`
-for those two sites (cents; needs a go-ahead). If still worse, move them back to text with the reason in
+`uv run python scripts/replay_forced_tool_ab.py --rater 0 --gate 0 --other 30 --sites _repost_match_openrouter,_ask_model --forms text=2,tool=2`
+(the schema and prompt change is in since 2026-12-22; this replay is what is left) (cents; needs a go-ahead). If still worse, move them back to text with the reason in
 `TEXT_REPLY_ALLOWED`, and update Known open issues in requirements.md.
 
 ## 3. Move the Job Location model to forced calls when it is wired in (queued 2026-12-21)

@@ -13977,3 +13977,15 @@ async def test_blacklist_and_repost_checks_ask_forced_calls_and_count_cost(monke
     stage_stats = {'cost': 0.0}
     assert (await tools._repost_match_openrouter('p', stage_stats))['same_as_job_id'] == '42'
     assert stage_stats['cost'] == pytest.approx(0.001)
+
+
+def test_repost_and_salary_tool_schemas_ask_the_basis_before_the_answer():
+    '''2026-12-21 replay: with the answer first, the forced repost call matched a different role and the salary
+    call misread currencies; the reason (repost) and the quote (each salary range) come first, in schema and prompt.'''
+    assert list(tools._REPOST_TOOL_PARAMETERS['properties']) == ['reason', 'same_as_job_id']
+    assert tools.REPOST_ANSWER_INSTRUCTIONS.index('reason') < tools.REPOST_ANSWER_INSTRUCTIONS.index('same_as_job_id')
+    assert tools._repost_match_prompt({'job_id': '1'}, [{'job_id': '2'}]).endswith(tools.REPOST_ANSWER_INSTRUCTIONS)
+    range_fields = list(salary._TOOL_PARAMETERS['properties']['ranges']['items']['properties'])
+    assert range_fields[0] == 'quote'
+    template = salary._PROMPT[salary._PROMPT.index('"ranges"'):]
+    assert template.index('"quote"') < template.index('"minimum"')

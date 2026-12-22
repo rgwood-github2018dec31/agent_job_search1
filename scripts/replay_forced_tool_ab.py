@@ -105,6 +105,18 @@ def _amounts(ranges: list | None) -> list:
     return sorted(rows, key=lambda row: tuple((bound is not None, bound or 0) for bound in row[:2]) + row[2:])
 
 
+_SALARY_QUOTE_LINE = '      "quote": "<the words of the text above that state these amounts, copied as written>"'
+_SALARY_RANGE_OPEN = '    {"minimum": <number or null>,'
+
+
+def _salary_quote_first(prompt: str) -> str:
+    '''A saved salary prompt with its range template in today's order: the quote first (2026-12-21).'''
+    if _SALARY_RANGE_OPEN not in prompt or _SALARY_QUOTE_LINE + '}' not in prompt:
+        raise ValueError(f'salary prompt has no range template in the pre-2026-12-21 order: {prompt[-800:]!r}')
+    prompt = prompt.replace(',\n' + _SALARY_QUOTE_LINE + '}', '}', 1)
+    return prompt.replace(_SALARY_RANGE_OPEN, '    {' + _SALARY_QUOTE_LINE.strip() + ',\n      "minimum": <number or null>,', 1)
+
+
 # call site -> (answer line of its text form, tool name, description, schema, what the comparison reads).
 OTHER_SITES = {
     'classify_location': (_RETURN_JSON_LINE, location._TOOL_NAME, location._TOOL_DESCRIPTION, location._TOOL_PARAMETERS,
@@ -163,9 +175,15 @@ def load_samples(since: str) -> dict[str, list[dict]]:
 def prompts_for(sample: dict) -> dict[str, str]:
     '''The sample's prompt in each form: the run's prompt up to its answer paragraph, then that form's.'''
     prompt = sample['prompt']
+    if sample['site'] == '_repost_match_openrouter':
+        # Today's answer paragraph (reason first since 2026-12-21) in place of the JSON one, which ends the prompt.
+        return {'text': prompt, 'tool': prompt[:prompt.rindex(_RESPOND_JSON_LINE)] + tools_generic.REPOST_ANSWER_INSTRUCTIONS}
     if sample['site'] in OTHER_SITES:
         line, tool_name = OTHER_SITES[sample['site']][:2]
-        return {'text': prompt, 'tool': prompt.replace(line, f'Call {tool_name} with these arguments:', 1)}
+        tool = prompt.replace(line, f'Call {tool_name} with these arguments:', 1)
+        if sample['site'] == '_ask_model':
+            tool = _salary_quote_first(tool)
+        return {'text': prompt, 'tool': tool}
     if sample['site'] == RATER:
         tool_tail = f'\n\n{triage.RATING_TOOL_INSTRUCTIONS}'
         head = prompt[:prompt.index(RATER_TAIL)] if RATER_TAIL in prompt else prompt[:-len(tool_tail)]
@@ -317,6 +335,7 @@ async def main() -> None:
     parser.add_argument('--forms', default=DEFAULT_FORMS, help=f'forms and asks per sample (default {DEFAULT_FORMS})')
     parser.add_argument('--other', type=int, default=DEFAULT_OTHER_SAMPLES,
                         help='calls to replay per site of OTHER_SITES (the sites moved on 2026-12-21)')
+    parser.add_argument('--sites', default='', help=f'comma-separated subset of OTHER_SITES (default: all of {list(OTHER_SITES)})')
     parser.add_argument('--model', default='', help='keep only the sampled calls the run made with this model')
     parser.add_argument('--ask-model', default='', help="ask this model instead of the one each call's run used")
     args = parser.parse_args()
@@ -331,7 +350,11 @@ async def main() -> None:
     found = load_samples(args.since)
     rng = random.Random(args.seed)
     samples = []
-    for site, wanted in ((RATER, args.rater), (GATE, args.gate), *((site, args.other) for site in OTHER_SITES)):
+    other_sites = [site for site in args.sites.split(',') if site] or list(OTHER_SITES)
+    unknown = set(other_sites) - set(OTHER_SITES)
+    if unknown:
+        raise SystemExit(f'--sites: {sorted(unknown)} not in {list(OTHER_SITES)}')
+    for site, wanted in ((RATER, args.rater), (GATE, args.gate), *((site, args.other) for site in other_sites)):
         pool = found[site]
         chosen = rng.sample(pool, min(wanted, len(pool)))
         if args.model:
