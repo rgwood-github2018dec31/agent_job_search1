@@ -99,8 +99,10 @@ _RESPOND_JSON_LINE = 'Respond with ONLY a JSON object:'
 
 
 def _amounts(ranges: list | None) -> list:
-    return sorted((r.get('minimum'), r.get('maximum'), str(r.get('currency') or '').upper(),
-                   str(r.get('period') or '').lower()) for r in ranges or [])
+    '''Each range as (minimum, maximum, currency, period), in a fixed order; a missing bound sorts first.'''
+    rows = ((r.get('minimum'), r.get('maximum'), str(r.get('currency') or '').upper(),
+             str(r.get('period') or '').lower()) for r in ranges or [])
+    return sorted(rows, key=lambda row: tuple((bound is not None, bound or 0) for bound in row[:2]) + row[2:])
 
 
 # call site -> (answer line of its text form, tool name, description, schema, what the comparison reads).
