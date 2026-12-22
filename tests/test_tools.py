@@ -12882,6 +12882,17 @@ def test_assess_run_health_reports_jobs_stage_2_did_not_rate():
     assert not any('JOBS NOT RATED' in a for a in agent.assess_run_health({'queries_generated': 6}))
 
 
+def test_assess_run_health_names_the_jobs_whose_page_was_never_read():
+    '''2026-12-21: 3 of 62 jobs were lost to an unreadable page and no alert said so.'''
+    alerts = agent.assess_run_health({
+        'queries_generated': 6, 'candidates_queued': 62, 'extract_failed': 3, 'extract_failed_released': 2,
+        'extract_failed_jobs': ['linkedin:1 Acme', 'linkedin:2 Bolt', 'linkedin:3 Corp'],
+    })
+    alert = next(a for a in alerts if 'JOBS NOT RATED' in a)
+    assert alert.startswith('3 of 62 JOBS NOT RATED')
+    assert '2 released for the next run, 1 not' in alert and 'linkedin:2 Bolt' in alert
+
+
 async def _no_pause(*_args) -> None:
     return None
 

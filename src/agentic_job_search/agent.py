@@ -2036,8 +2036,10 @@ def assess_run_health(funnel: dict) -> list[str]:
     #     look at discovery alone, so the 7 were listed nowhere but the audit log's job table.
     errored = funnel.get('eval_error') or 0
     outage = funnel.get('tool_server_down') or 0
-    if errored or outage:
-        total = funnel.get('candidates_queued') or errored + outage
+    # Pages never read (2026-12-21: 3 of 62, shown only in the audit log's job table).
+    unread = funnel.get('extract_failed') or 0
+    if not_rated := errored + outage + unread:
+        total = funnel.get('candidates_queued') or not_rated
         released = funnel.get('eval_error_released') or 0
         parts = []
         if errored:
@@ -2045,7 +2047,11 @@ def assess_run_health(funnel: dict) -> list[str]:
                          f'{errored - released} not; first error: {snippet(funnel.get("eval_error_first") or "")})')
         if outage:
             parts.append(f'{outage} kept from rating by a tool server outage (released, no release counted)')
-        alerts.append(f'{errored + outage} of {total} JOBS NOT RATED: {"; ".join(parts)}. A released job is '
+        if unread:
+            unread_released = funnel.get('extract_failed_released') or 0
+            parts.append(f'{unread} whose page could not be read or extracted ({unread_released} released for the '
+                         f'next run, {unread - unread_released} not): {", ".join(funnel.get("extract_failed_jobs") or [])}')
+        alerts.append(f'{not_rated} of {total} JOBS NOT RATED: {"; ".join(parts)}. A released job is '
                       'rated only if a later search lists it again')
 
     # 1d. Jobs the primary rater failed on, rated by a fallback instead. On 2026-11-03 a
@@ -5764,6 +5770,8 @@ async def _evaluate_candidates(
                 continue
             if extract is None:
                 bump('extract_failed')
+                funnel.setdefault('extract_failed_jobs', []).append(
+                    f"{candidate_reference(candidate)} {candidate['company']}")
                 # Released like an eval_error (2026-11-13): left processed, a page Exa could not
                 # read once was never read again, and 5 of 51 replayed jobs ended this way.
                 try:

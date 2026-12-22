@@ -16,6 +16,9 @@ What Exa returns, measured 2026-11-07:
   posting age, the description, the criteria ("### Employment type") and a "## Page Links" list,
   which holds the company page link. Like the signed-out page, it has no workplace badge, so the
   workplace is taken from the search card ("Warsaw (Remote)").
+- Sometimes LinkedIn served Exa the page with its labels in another language (2026-12-21: 12 of 62
+  jobs, "... w firmie Acme — Polska | Oferty pracy na LinkedIn"); the posting itself is unchanged.
+  See is_job_page_in_another_language.
 - A company page is Exa's own company profile, not LinkedIn's page: "# <name>", then sections such
   as "## Company Details" with "- Homepage: <domain>" and "- LinkedIn: linkedin.com/company/<slug>".
   It has no "Affiliated pages" and no Parent. So a recent Wayback Machine copy of LinkedIn's own
@@ -62,7 +65,12 @@ from agentic_job_search.linkedin_page import (
     norm,
     raw_html_path,
 )
-from agentic_job_search.linkedin_signed_out import NoArchivedCopyError, card_workplace, read_archived_company_page
+from agentic_job_search.linkedin_signed_out import (
+    NoArchivedCopyError,
+    card_place,
+    card_workplace,
+    read_archived_company_page,
+)
 from agentic_job_search.text_budget import quote_for_error
 
 logger = logging.getLogger(__name__)
@@ -70,6 +78,8 @@ logger = logging.getLogger(__name__)
 SOURCE_EXA = 'exa_via_openrouter'   # JobPage.source on this path
 
 _JOB_TITLE_SUFFIX = ' | LinkedIn Jobs'
+_TITLE_SITE_SEPARATOR = ' | '
+_TITLE_SITE_NAME = 'LinkedIn'   # in the title's last part in every language
 _TITLE_LOCATION_SEPARATOR = ' — '
 _TITLE_COMPANY_SEPARATOR = ' at '
 _PAGE_LINKS_HEADING = '## Page Links'
@@ -82,7 +92,7 @@ _COMPANY_LINK_MARKERS = ('public_jobs_topcard-org-name', 'public_jobs_topcard_lo
 _HEADER_LINES = 8
 _COMPANY_HOMEPAGE_RE = re.compile(r'^-\s*Homepage:\s*(?P<site>\S+)\s*$', re.MULTILINE)
 _COMPANY_LINKEDIN_RE = re.compile(r'^-\s*LinkedIn:\s*(?P<url>\S+)\s*$', re.MULTILINE)
-_COMPANY_NAME_RE = re.compile(r'^#\s+(?P<name>.+?)\s*$', re.MULTILINE)
+_PAGE_HEADING_RE = re.compile(r'^#\s+(?P<name>.+?)\s*$', re.MULTILINE)
 # The tool server's own reason in a failed fetch: "... (status='incomplete', error='Exa returned no content for this URL.')".
 _FETCH_ERROR_REASON_RE = re.compile(r"error='(?P<reason>[^']+)'")
 
@@ -227,6 +237,38 @@ def job_header(title_field: str, content: str, card_company: str) -> HeaderCard:
     )
 
 
+def page_links(content: str) -> str:
+    '''Exa's "## Page Links" list, '' when it has none.'''
+    return content.partition(f'\n{_PAGE_LINKS_HEADING}')[2]
+
+
+def is_job_page_in_another_language(title_field: str, content: str) -> bool:
+    '''Whether this is a LinkedIn job page whose labels are not in English, told by what no language
+    changes: the site's name ends the title, the job title is a "# " heading, and the page links the
+    posting company from its top card. A login wall or an expired page has no top card.'''
+    _before, sep, site_part = title_field.rpartition(_TITLE_SITE_SEPARATOR)
+    return (bool(sep) and _TITLE_SITE_NAME in site_part and not title_field.endswith(_JOB_TITLE_SUFFIX)
+            and _PAGE_HEADING_RE.search(without_page_links(content)) is not None
+            and any(marker in page_links(content) for marker in _COMPANY_LINK_MARKERS))
+
+
+def job_header_in_another_language(content: str, card_company: str, card_location: str) -> HeaderCard:
+    '''The header of a page is_job_page_in_another_language accepted: the job title from the page's
+    heading, the company and location from the search card, which is in English.
+
+    The translated labels are not parsed: the posting age stays empty (the card's is used), and the
+    employment type and a closed notice are not known from such a page.
+    '''
+    heading = _PAGE_HEADING_RE.search(content)
+    title = heading.group('name') if heading else ''
+    location = card_place(card_location)
+    if not location and heading is not None:
+        # No card location (a --job-ids replay): the page's own "<company> <location>" line.
+        line = next((line.strip() for line in content[heading.end():].splitlines() if line.strip()), '')
+        location = line.removeprefix(card_company).strip() if card_company and line.startswith(card_company) else ''
+    return HeaderCard(company=norm(card_company), title=norm(title), location=norm(location))
+
+
 def job_criteria(content: str) -> dict[str, str]:
     '''The criteria list ("- ### Seniority level" then its value on the next non-empty line): label -> value.'''
     criteria, label = {}, ''
@@ -244,7 +286,7 @@ def job_criteria(content: str) -> dict[str, str]:
 
 def job_company_slug(content: str) -> str:
     '''The posting company's LinkedIn slug, from the page's own company link in "## Page Links".'''
-    links = [line for line in content.partition(f'\n{_PAGE_LINKS_HEADING}')[2].splitlines() if 'company/' in line]
+    links = [line for line in page_links(content).splitlines() if 'company/' in line]
     for marker in _COMPANY_LINK_MARKERS:
         for line in links:
             if marker in line and (m := _COMPANY_SLUG_RE.search(line)):
@@ -280,6 +322,45 @@ def body_after_heading(content: str) -> str:
     return after.partition('\n')[2]
 
 
+def fetched_job_header(fetch: ExaFetch, candidate: dict) -> tuple[HeaderCard, bool]:
+    '''The header of a fetched job page, and whether the page is in English.
+
+    Raises ExaPageError, naming the job and carrying the content, when it is not a job page.'''
+    title_field, content = str(fetch.reply.get('title') or ''), str(fetch.reply['content'])
+    card_company = str(candidate.get('company') or '')
+    if is_job_page_in_another_language(title_field, content):
+        return job_header_in_another_language(content, card_company, str(candidate.get('snippet') or '')), False
+    try:
+        return job_header(title_field, content, card_company), True
+    except ExaPageError as ex:
+        raise ExaPageError(f'{candidate_reference(candidate)}: {fetch.url} ({len(content):,} chars) is not a readable job page: {ex}; '
+                           f'content: {quote_for_error(content, "Exa job page content")!r}') from ex
+
+
+async def prefer_english(fetch: ExaFetch, header: HeaderCard, candidate: dict,
+                         stage_stats: dict | None) -> tuple[ExaFetch, HeaderCard]:
+    '''The same job page in English when one more fetch returns it so, else the page given.
+
+    Exa's language varies from fetch to fetch, and only the English page tells the employment type and
+    a closed posting. An unreachable tool server propagates, as from fetch_page.'''
+    reference, title_field = candidate_reference(candidate), fetch.reply.get('title')
+    try:
+        again = await fetch_page(fetch.url, reference, stage_stats, attempts=1)
+        record_fetch(again, prefetched=False)
+        header_again, in_english = fetched_job_header(again, candidate)
+    except ExaPageError as ex:
+        outcome = f'fetching it again failed ({ex})'
+    else:
+        if in_english:
+            logger.info(f'{reference}: the page came in another language ({title_field!r}); fetched again in English')
+            return again, header_again
+        outcome = f'fetched again, still not in English ({again.reply.get("title")!r})'
+    logger.info(f'{reference}: the page is in another language ({title_field!r}); {outcome}. Reading it as it is: '
+                f'company, location and age from the search card, employment type and closed notice unknown')
+    job_trace.record('page_in_another_language', title=title_field, outcome=outcome)
+    return fetch, header
+
+
 async def read_job_page_exa(candidate: dict, stage_stats: dict | None = None,
                             prefetched: ExaFetch | None = None) -> JobPage:
     '''The public job page through Exa, as the extractor reads it, archived like the other paths.
@@ -291,13 +372,10 @@ async def read_job_page_exa(candidate: dict, stage_stats: dict | None = None,
     url = str(candidate['url'])
     fetch = prefetched if prefetched is not None else await fetch_job_page(candidate, stage_stats)
     record_fetch(fetch, prefetched=prefetched is not None)
-    data = fetch.reply
-    content = str(data['content'])
-    try:
-        header = job_header(str(data.get('title') or ''), content, str(candidate.get('company') or ''))
-    except ExaPageError as ex:
-        raise ExaPageError(f'{candidate_reference(candidate)}: {url} ({len(content):,} chars) is not a readable job page: {ex}; '
-                           f'content: {quote_for_error(content, "Exa job page content")!r}') from ex
+    header, in_english = fetched_job_header(fetch, candidate)
+    if not in_english:
+        fetch, header = await prefer_english(fetch, header, candidate, stage_stats)
+    content = str(fetch.reply['content'])
     if (workplace := card_workplace(str(candidate.get('snippet') or ''))):
         header.workplace = workplace   # from the search card: the public page has no badge
     company = header.company or str(candidate.get('company') or '')
@@ -326,7 +404,7 @@ def parse_company_profile(content: str, slug: str) -> CompanyAbout:
 
     Raises NotAnAboutPageError when it has no name, or names another company's LinkedIn page.
     '''
-    name = _COMPANY_NAME_RE.search(content)
+    name = _PAGE_HEADING_RE.search(content)
     if name is None:
         raise NotAnAboutPageError(f'LinkedIn company {slug}: the fetched profile has no "# <name>" heading')
     if (linked := _COMPANY_LINKEDIN_RE.search(content)) is not None:

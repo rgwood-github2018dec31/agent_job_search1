@@ -157,6 +157,88 @@ async def test_a_title_that_is_not_a_job_page_is_an_error_with_the_content(fetch
         await lx.read_job_page_exa(CANDIDATE)
 
 
+# The title and header lines LinkedIn wrote on 2026-12-20 and 12-21, by language.
+PAGES_IN_ANOTHER_LANGUAGE = {
+    'polish': ('Machine Learning Engineer w firmie Acme Data — Unia Europejska | Oferty pracy na LinkedIn',
+               'Unia Europejska', '19 godzin temu'),
+    'korean': ('Acme Data Machine Learning Engineer — 오스트리아 빈 | LinkedIn 채용공고', '오스트리아 빈', '15시간 전'),
+    'arabic': ('\u200fMachine Learning Engineer\u200f في \u200fAcme Data\u200f — \u200fالاتحاد الأوروبي\u200f | وظائف LinkedIn',
+               'الاتحاد الأوروبي', 'قبل ‏‏١٩‏ساعة‏'),
+}
+
+
+def page_in_another_language(language: str) -> str:
+    title, location, age = PAGES_IN_ANOTHER_LANGUAGE[language]
+    return reply(f'''{title}
+
+# Machine Learning Engineer
+
+ Acme Data {location}
+
+ {age}
+
+ Minimum 5 years of experience in training ML models
+
+## Page Links
+
+- https://uk.linkedin.com/company/acme-data?trk=public_jobs_topcard-org-name
+''', title=title)
+
+
+@pytest.fixture
+def fetched_in_turn(monkeypatch):
+    '''call_mcp_tool answering web_fetch with the listed replies, in order.'''
+    replies = []
+
+    async def call(url, tool, args, timeout_seconds=None):
+        return replies.pop(0)
+
+    monkeypatch.setattr(lx, 'call_mcp_tool', call)
+    return replies
+
+
+@pytest.mark.parametrize('language', PAGES_IN_ANOTHER_LANGUAGE)
+async def test_a_page_in_another_language_is_read_with_the_cards_facts(fetched_in_turn, language, caplog):
+    fetched_in_turn.extend([page_in_another_language(language)] * 2)
+    stats = {'cost': 0.0}
+    with caplog.at_level('INFO', logger=lx.logger.name):
+        page = await lx.read_job_page_exa(CANDIDATE, stats)
+    assert (page.header.title, page.header.company, page.header.location) == (
+        'Machine Learning Engineer', 'Acme Data', 'Rzeszów')
+    assert page.header.workplace == 'remote' and page.header.posted == ''
+    assert page.company_slug == 'acme-data' and 'Minimum 5 years of experience' in page.model_text
+    assert fetched_in_turn == [] and stats['cost'] == pytest.approx(2 * 0.0012), 'asked once more for English'
+    assert 'still not in English' in caplog.text
+
+
+async def test_an_english_page_on_the_second_fetch_is_the_one_read(fetched_in_turn):
+    fetched_in_turn.extend([page_in_another_language('korean'), reply(JOB_CONTENT)])
+    page = await lx.read_job_page_exa(CANDIDATE)
+    assert page.header.employment_type == 'Full-time' and page.header.posted == '4 days ago'
+    assert linkedin_page.raw_html_path(CANDIDATE).with_suffix('.exa.md').read_text(encoding='utf-8') == JOB_CONTENT
+
+
+@pytest.mark.parametrize('second', [
+    json.dumps({'ok': False, 'error': 'HTTP 404'}), reply('Sign in to view this page', title='Sign in | LinkedIn')])
+async def test_a_failed_second_fetch_keeps_the_first_page(fetched_in_turn, second):
+    fetched_in_turn.extend([page_in_another_language('polish'), second])
+    page = await lx.read_job_page_exa(CANDIDATE)
+    assert page.header.title == 'Machine Learning Engineer'
+
+
+async def test_without_a_card_location_the_pages_own_line_is_used(fetched_in_turn):
+    fetched_in_turn.extend([page_in_another_language('polish')] * 2)
+    page = await lx.read_job_page_exa({**CANDIDATE, 'snippet': ''})
+    assert page.header.location == 'Unia Europejska'
+
+
+async def test_another_linkedin_page_with_a_heading_is_not_a_job_page(fetched):
+    replies, _ = fetched
+    replies[JOB_URL] = reply('# Praca w Acme\n\nOferty', title='Oferty pracy: Acme | LinkedIn')
+    with pytest.raises(lx.ExaPageError, match='not a readable job page'):
+        await lx.read_job_page_exa(CANDIDATE)
+
+
 async def test_a_failed_fetch_names_the_request_and_carries_the_reply(fetched):
     replies, _ = fetched
     replies[JOB_URL] = json.dumps({'ok': False, 'error': 'the fetched page answered HTTP 404'})
