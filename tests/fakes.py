@@ -1,8 +1,9 @@
 '''Builders for test doubles shared across test files.'''
 
+import dataclasses
 import json
 
-from agentic_job_search.triage import ChatReply
+from agentic_job_search.triage import ChatReply, extract_json_object
 
 FAKE_CHAT_MODEL = 'fake/model'
 FAKE_CHAT_PROVIDER = 'FakeProvider'
@@ -24,3 +25,23 @@ def openrouter_tool_reply(tool_name: str, arguments: str, cost_usd: float = 0.0,
                        'usage': {'prompt_tokens': 1, 'completion_tokens': 1},
                        'tool_calls': [{'id': 'c1', 'type': 'function',
                                        'function': {'name': tool_name, 'arguments': arguments}}]})
+
+
+def as_tool(fake_chat):
+    '''A stubbed `chat_openrouter` (prompt, **kwargs) -> ChatReply, as a `chat_openrouter_tool` stub.
+
+    The JSON object in the canned reply's content becomes the forced call's arguments, checked by
+    ChatReply.tool_arguments against the call's real schema, as production checks them. Content
+    holding no JSON object is passed on as the raw arguments, so it raises UnusableToolCallError.
+    '''
+    async def fake_tool(prompt, tool_name, tool_description, parameters, **kwargs):
+        reply = await fake_chat(prompt, **kwargs)
+        try:
+            arguments = json.dumps(extract_json_object(reply.content))
+        except ValueError:
+            arguments = reply.content
+        call = [{'id': 'c1', 'type': 'function', 'function': {'name': tool_name, 'arguments': arguments}}]
+        reply = dataclasses.replace(reply, tool_calls=call, finish_reason='tool_calls')
+        return reply.tool_arguments(tool_name, parameters), reply
+
+    return fake_tool

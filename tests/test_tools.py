@@ -40,7 +40,7 @@ from agentic_job_search import config as config_module
 from agentic_job_search import tools_generic as tools
 from agentic_job_search.config import PROJECT_DIR
 from claude_agent_sdk import ResultMessage, SdkMcpTool
-from fakes import chat_reply, openrouter_tool_reply
+from fakes import as_tool, chat_reply, openrouter_tool_reply
 from utils_tools_n_agents_common.models import (
     ANTHROPIC_MODEL_NAME_LOW,
     ANTHROPIC_MODEL_NAME_MEDIUM,
@@ -3003,7 +3003,7 @@ async def test_classify_location_live(monkeypatch, tmp_path):
     monkeypatch.setattr(location, 'LOCATION_CACHE_PATH', tmp_path / 'location_cache.yaml')
     monkeypatch.setattr(location, '_cache', {})
     # Override the autouse network block: this test is exactly the one that should reach out.
-    monkeypatch.setattr(location, 'chat_openrouter', triage.chat_openrouter)
+    monkeypatch.setattr(location, 'chat_openrouter_tool', triage.chat_openrouter_tool)
 
     facts = await location.classify_location('Berlin, Germany (Remote across Europe)')
     # Proper-cased, because the prompt asks for it and nothing downstream folds it back. A model
@@ -3350,7 +3350,7 @@ async def test_generate_search_queries_uses_openrouter(tmp_path, monkeypatch):
         assert 'Staff AI Engineer — Acme' in prompt, 'applied jobs must reach the prompt'
         return chat_reply('{"queries": ["Principal AI Engineer", "Staff AI Engineer"]}', 0.01)
 
-    monkeypatch.setattr(agent, 'chat_openrouter', fake_chat)
+    monkeypatch.setattr(agent, 'chat_openrouter_tool', as_tool(fake_chat))
     stage_stats = {'cost': 0.0}
 
     queries = await agent.generate_search_queries(stage_stats)
@@ -3369,7 +3369,7 @@ async def test_generate_search_queries_enforces_cap(tmp_path, monkeypatch):
     async def fake_chat(prompt, **kwargs):
         return chat_reply('{"queries": ["a", "b", "c", "d", "e"]}', 0.0)
 
-    monkeypatch.setattr(agent, 'chat_openrouter', fake_chat)
+    monkeypatch.setattr(agent, 'chat_openrouter_tool', as_tool(fake_chat))
 
     queries = await agent.generate_search_queries({'cost': 0.0})
 
@@ -3385,7 +3385,7 @@ async def test_generate_search_queries_falls_back_to_anthropic(tmp_path, monkeyp
     async def broken_chat(prompt, **kwargs):
         raise RuntimeError('OpenRouter MCP server down')
 
-    monkeypatch.setattr(agent, 'chat_openrouter', broken_chat)
+    monkeypatch.setattr(agent, 'chat_openrouter_tool', as_tool(broken_chat))
 
     # The Anthropic fallback path submits queries via an MCP tool call, which this stub does
     # not emulate — so it yields nothing and the function must raise rather than return [].
@@ -7540,7 +7540,7 @@ async def test_a_stale_cache_entry_survives_a_failed_reclassification(monkeypatc
     })
     async def _down(*a, **k):
         raise RuntimeError('unhandled errors in a TaskGroup (1 sub-exception)')
-    monkeypatch.setattr(location, 'chat_openrouter', _down)
+    monkeypatch.setattr(location, 'chat_openrouter_tool', as_tool(_down))
 
     facts = await location.classify_location('Berlin, Germany')
     assert facts['source'] == 'stale'
@@ -7569,7 +7569,7 @@ async def test_an_ungrounded_place_name_is_dropped_and_cannot_exempt_a_job(monke
 
     monkeypatch.setattr(location, 'LOCATION_CACHE_PATH', tmp_path / 'location_cache.yaml')
     monkeypatch.setattr(location, '_cache', {})
-    monkeypatch.setattr(location, 'chat_openrouter', fake_chat)
+    monkeypatch.setattr(location, 'chat_openrouter_tool', as_tool(fake_chat))
     monkeypatch.setattr(evidence, '_find_missing_cited_passages', finds_nothing)
     facts = await location.classify_location('Berlin, Germany (Hybrid)')
     assert facts['countries'] == ['Germany']
@@ -7599,7 +7599,7 @@ async def test_an_entry_from_the_national_language_question_is_re_asked(monkeypa
                                 'broad_area': False, 'implied_local_language': 'luxembourgish',
                                 'place_names': ['Luxembourg']},
     })
-    monkeypatch.setattr(location, 'chat_openrouter', fake_chat)
+    monkeypatch.setattr(location, 'chat_openrouter_tool', as_tool(fake_chat))
 
     facts = await location.classify_location('Luxembourg (Remote)')
     assert len(calls) == 1 and facts['source'] == 'llm'
@@ -7626,7 +7626,7 @@ async def test_a_scalar_language_entry_is_re_asked(monkeypatch, tmp_path):
                             'broad_area': False, 'likely_working_language': 'german',
                             'place_names': ['Berlin']},
     })
-    monkeypatch.setattr(location, 'chat_openrouter', fake_chat)
+    monkeypatch.setattr(location, 'chat_openrouter_tool', as_tool(fake_chat))
 
     facts = await location.classify_location('Berlin, Germany')
     assert len(calls) == 1 and facts['source'] == 'llm', 'the scalar entry must not be served'
@@ -7641,7 +7641,7 @@ async def test_a_failed_re_ask_serves_the_old_language_answer(monkeypatch, tmp_p
     })
     async def _down(*a, **k):
         raise RuntimeError('tool server down')
-    monkeypatch.setattr(location, 'chat_openrouter', _down)
+    monkeypatch.setattr(location, 'chat_openrouter_tool', as_tool(_down))
 
     facts = await location.classify_location('Berlin, Germany')
     assert facts['source'] == 'stale'
@@ -8220,7 +8220,7 @@ async def test_guess_resolution_fails_open(monkeypatch):
     '''Tool server down: no guess, nothing appended, nothing reported. Every posting already passed.'''
     async def _down(*a, **k):
         raise RuntimeError('unhandled errors in a TaskGroup (1 sub-exception)')
-    monkeypatch.setattr(agent, 'chat_openrouter', _down)
+    monkeypatch.setattr(agent, 'chat_openrouter_tool', as_tool(_down))
     agent.reset_location_guesses()
     agent.queue_location_guess('Freedonia')
     assert await agent.resolve_location_guesses({}) == []
@@ -8231,10 +8231,22 @@ async def test_guess_vocabulary_is_closed(monkeypatch):
     values or it is dropped."""
     async def _chat(prompt, **kwargs):
         return chat_reply('{"guess": "maybe", "reason": "unsure"}', 0.0)
-    monkeypatch.setattr(agent, 'chat_openrouter', _chat)
+    monkeypatch.setattr(agent, 'chat_openrouter_tool', as_tool(_chat))
     agent.reset_location_guesses()
     agent.queue_location_guess('Freedonia')
     assert await agent.resolve_location_guesses({}) == []
+
+
+async def test_a_guess_is_a_forced_call_and_its_cost_is_counted(monkeypatch):
+    async def _chat(prompt, **kwargs):
+        assert 'Freedonia' in prompt
+        return chat_reply('{"guess": "would_live", "reason": "Like the listed places."}', 0.002)
+    monkeypatch.setattr(agent, 'chat_openrouter_tool', as_tool(_chat))
+    agent.reset_location_guesses()
+    agent.queue_location_guess('Freedonia')
+    stage_stats = {}
+    assert await agent.resolve_location_guesses(stage_stats) == [('Freedonia', 'would live', 'Like the listed places.')]
+    assert stage_stats['cost'] == pytest.approx(0.002)
 
 
 @pytest.mark.parametrize('location', [
@@ -8448,7 +8460,7 @@ async def test_classifier_fails_open_when_the_tool_server_is_down(monkeypatch, t
     monkeypatch.setattr(location, '_cache', {})
     async def _down(*a, **k):
         raise RuntimeError('unhandled errors in a TaskGroup (1 sub-exception)')
-    monkeypatch.setattr(location, 'chat_openrouter', _down)
+    monkeypatch.setattr(location, 'chat_openrouter_tool', as_tool(_down))
     monkeypatch.setattr(agent, 'classify_location', location.classify_location)
 
     assert await agent.rejected_location('Germany (Remote)') == 'Germany', 'your own list still applies'
@@ -8687,7 +8699,7 @@ async def test_location_classification_is_cached(monkeypatch, tmp_path):
 
     monkeypatch.setattr(location, 'LOCATION_CACHE_PATH', tmp_path / 'location_cache.yaml')
     monkeypatch.setattr(location, '_cache', {})
-    monkeypatch.setattr(location, 'chat_openrouter', fake_chat)
+    monkeypatch.setattr(location, 'chat_openrouter_tool', as_tool(fake_chat))
 
     first = await location.classify_location('Berlin, Germany (Remote)')
     second = await location.classify_location('  berlin,   germany (remote)  ')

@@ -264,7 +264,9 @@ from agentic_job_search.triage import (
     RATING_OUTPUT_SCHEMA,
     MalformedRatingReplyError,
     ProviderUnavailableError,
+    UnusableToolCallError,
     chat_openrouter,
+    chat_openrouter_tool,
     generate_local,
     preflight_local_model,
     rate_with_ollama,
@@ -1143,25 +1145,31 @@ def build_query_generation_instructions() -> str:
     )
     return '\n'.join(lines)
 
-QUERY_JSON_INSTRUCTIONS = (
-    'Respond with ONLY a JSON object: {"queries": ["<query>", "<query>", ...]}'
-)
+QUERY_TOOL_NAME = 'submit_search_queries'
+QUERY_TOOL_DESCRIPTION = 'Submit the generated list of LinkedIn job search queries.'
+QUERY_TOOL_PARAMETERS = {
+    'type': 'object', 'required': ['queries'], 'additionalProperties': False,
+    'properties': {'queries': {'type': 'array', 'minItems': 1, 'items': {'type': 'string', 'minLength': 1},
+                               'description': 'LinkedIn search queries, each a job title of 2-6 words'}},
+}
 
 
 # Verify Source Reference: exempt — a search query is a generated choice of what to look for, not a fact about the input.
 async def _generate_queries_openrouter(prompt: str, stage_stats: dict | None) -> list[str]:
-    '''Query generation via the OpenRouter MCP server. Raises on any failure.'''
-    reply = await chat_openrouter(f'{prompt}\n\n{QUERY_JSON_INSTRUCTIONS}', model=model_for('query'))
+    '''Query generation via the OpenRouter MCP server, as a forced function call. Raises on any failure.'''
+    try:
+        arguments, reply = await chat_openrouter_tool(prompt, QUERY_TOOL_NAME, QUERY_TOOL_DESCRIPTION,
+                                                      QUERY_TOOL_PARAMETERS, model=model_for('query'))
+    except UnusableToolCallError as ex:
+        if stage_stats is not None:
+            stage_stats['cost'] += ex.cost_usd
+        raise
     if stage_stats is not None:
         stage_stats['cost'] += reply.cost_usd
-
-    def queries_of(raw: dict) -> list[str]:
-        queries = raw.get('queries')
-        if not isinstance(queries, list) or not queries:
-            raise ValueError(f'"queries" is {type(queries).__name__} {queries!r}, not a non-empty list')
-        return [str(q).strip() for q in queries if str(q).strip()]
-
-    return reply.parse(queries_of, 'query generation')
+    queries = [q.strip() for q in arguments['queries'] if q.strip()]
+    if not queries:
+        raise ValueError(f'query generation: every query is blank — {reply.describe()}; arguments: {arguments!r}')
+    return queries
 
 
 async def generate_search_queries(stage_stats: dict | None = None) -> list[str]:
@@ -4167,9 +4175,15 @@ they have told us about:
 They have said nothing about "{country}". Judging ONLY by the pattern of the two lists above, which
 is it more like?
 
-Return ONLY a JSON object, no prose and no code fence:
-{{"guess": "<would_live|would_not_live>", "reason": "<one short sentence>"}}
+Call submit_location_guess with your guess and one short sentence of reason.
 '''
+_GUESS_TOOL_NAME = 'submit_location_guess'
+_GUESS_TOOL_DESCRIPTION = 'Submit which list the unlisted country is more like.'
+_GUESS_TOOL_PARAMETERS = {
+    'type': 'object', 'required': ['guess', 'reason'],
+    'properties': {'guess': {'type': 'string', 'enum': ['would_live', 'would_not_live']},
+                   'reason': {'type': 'string', 'description': 'One short sentence'}},
+}
 
 
 def _trim(text: str, limit: int) -> str:
@@ -4205,20 +4219,19 @@ async def resolve_location_guesses(stage_stats: dict | None = None) -> list[tupl
     not_live = list(preferences.would_not_live_here()) or ['(none)']
     for country in pending:
         try:
-            reply = await chat_openrouter(
-                _GUESS_PROMPT.format(live=live, not_live=not_live, country=country),
-                model=model_for('location_guess'),
-            )
+            try:
+                answer, reply = await chat_openrouter_tool(
+                    _GUESS_PROMPT.format(live=live, not_live=not_live, country=country),
+                    _GUESS_TOOL_NAME, _GUESS_TOOL_DESCRIPTION, _GUESS_TOOL_PARAMETERS,
+                    model=model_for('location_guess'),
+                )
+            except UnusableToolCallError as ex:
+                if stage_stats is not None:
+                    stage_stats['cost'] = stage_stats.get('cost', 0.0) + ex.cost_usd
+                raise
             if stage_stats is not None:
                 stage_stats['cost'] = stage_stats.get('cost', 0.0) + reply.cost_usd
-
-            def guess_of(raw: dict) -> tuple[dict, str]:
-                guess = str(raw.get('guess') or '').strip().lower()
-                if guess not in {'would_live', 'would_not_live'}:
-                    raise ValueError(f'guess outside the vocabulary: {raw.get("guess")!r}')
-                return raw, guess
-
-            answer, guess = reply.parse(guess_of, f'location guess for {country!r}')
+            guess = answer['guess']
             _location_guesses[country] = (
                 'would live' if guess == 'would_live' else 'would NOT live',
                 _trim(' '.join(str(answer.get('reason') or '').split()), LOCATION_GUESS_REASON_MAX_CHARS),

@@ -41,7 +41,7 @@ from utils_tools_n_agents_common.mcp_client import unwrap_exception
 from agentic_job_search import cache_io, evidence
 from agentic_job_search.model_roles import model_for
 from agentic_job_search.preferences import RUN_DIR
-from agentic_job_search.triage import chat_openrouter
+from agentic_job_search.triage import chat_openrouter_tool
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +146,7 @@ _PROMPT = '''You are a geography reference. Answer ONLY about the PLACE named be
 
 Location text: "{text}"
 
-Return ONLY a JSON object, no prose and no code fence:
+Call submit_location with these arguments:
 {{"countries": ["<country in English, properly capitalised>", ...],
   "regions": ["<one region per country, same order>", ...],
   "broad_area": <true|false>,
@@ -195,6 +195,21 @@ Rules:
   "Grasse"; "European Union (Remote)" grounds broad_area in "European Union". Code looks each
   one up in the location text and DROPS any name or flag it cannot find there.
 '''
+
+_TOOL_NAME = 'submit_location'
+_TOOL_DESCRIPTION = 'Submit the geography of the location text.'
+_TOOL_PARAMETERS = {
+    'type': 'object', 'required': ['countries', 'regions', 'broad_area', 'likely_spoken_languages', 'place_names'],
+    'properties': {
+        'countries': {'type': 'array', 'items': {'type': 'string'}},
+        'regions': {'type': 'array', 'items': {'type': 'string'}},
+        'broad_area': {'type': 'boolean'},
+        'likely_spoken_languages': {'type': 'object', 'additionalProperties': {'type': 'number'}},
+        'place_names': {'type': 'array', 'items': {'type': 'string'}},
+        # Optional: a name with no words given is an ungrounded name, not a broken reply (_coerce).
+        'grounding': {'type': 'object', 'additionalProperties': {'type': ['string', 'null']}},
+    },
+}
 
 _cache: dict[str, Any] | None = None
 
@@ -462,9 +477,10 @@ async def classify_location(text: str) -> dict[str, Any]:
         return entry
 
     try:
-        reply = await chat_openrouter(_PROMPT.format(text=text, regions=', '.join(LOCATION_REGIONS)),
-                                      model=model_for('location_classify'))
-        result = reply.parse(_coerce, f'location classification of {text!r}')
+        arguments, reply = await chat_openrouter_tool(
+            _PROMPT.format(text=text, regions=', '.join(LOCATION_REGIONS)), _TOOL_NAME, _TOOL_DESCRIPTION,
+            _TOOL_PARAMETERS, model=model_for('location_classify'))
+        result = _coerce(arguments)
     except Exception as ex:
         # Fail open: nothing the user wrote down matched this location, so an outage must not
         # start rejecting jobs. Logged at WARNING because a silent classifier is a silent gate.

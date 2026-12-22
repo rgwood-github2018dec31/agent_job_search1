@@ -305,7 +305,7 @@ def stub_location_classifier(monkeypatch):
         raise AssertionError('a unit test tried to reach the OpenRouter MCP server')
 
     monkeypatch.setattr(agent, 'classify_location', _fake)
-    monkeypatch.setattr('agentic_job_search.location.chat_openrouter', _no_network)
+    monkeypatch.setattr('agentic_job_search.location.chat_openrouter_tool', _no_network)
     return calls
 
 
