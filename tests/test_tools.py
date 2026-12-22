@@ -5292,19 +5292,21 @@ async def test_resolve_salary_falls_back_to_the_local_model(monkeypatch, tmp_pat
     monkeypatch.setattr(salary, 'SALARY_CACHE_PATH', tmp_path / 'salary_cache.yaml')
     monkeypatch.setattr(salary, '_cache', None)
 
-    async def _down(*args, **kwargs):
-        raise RuntimeError('tools_llm_remote_openrouter is not running')
+    asked = []
 
-    async def _local(prompt, model=None, purpose_slug=None, **kwargs):
-        assert purpose_slug == salary.LLM_LOCAL_PURPOSE_SALARY
+    async def _local(prompt, system, model, max_tokens, purpose_slug, output_format=None, temperature=None):
+        # The remote call fails at the autouse network block; this is the local model's server call.
+        asked.append((model, purpose_slug, output_format))
         return ('{"kind": "range", "ranges": [{"minimum": 80000, "maximum": 100000, "currency": "EUR", '
                 '"period": "year", "quote": "€80,000 to €100,000"}]}')
 
-    monkeypatch.setattr(salary, 'chat_openrouter_tool', as_tool(_down))
-    monkeypatch.setattr(salary, 'generate_local', _local)
+    monkeypatch.setattr(salary, 'chat_openrouter_tool', triage.chat_openrouter_tool)
+    monkeypatch.setattr(triage, '_generate_local', _local)
     facts = await salary.resolve_salary({'salary': 'about €80,000 to €100,000, plus bonus', 'description': ''})
     assert (facts['kind'], facts['minimum'], facts['maximum'], facts['source']) == ('range', 80000, 100000, 'llm')
     assert salary._load_cache()[salary.cache_key('about €80,000 to €100,000, plus bonus')]['provider'] == 'ollama'
+    # 2026-12-21: the fallback answers the same forced call, its decoding constrained to the schema.
+    assert asked == [(config.MODEL_NAME_SALARY_LOCAL_FALLBACK, salary.LLM_LOCAL_PURPOSE_SALARY, salary._TOOL_PARAMETERS)]
 
 
 @pytest.mark.parametrize('override, expected', [
@@ -5319,16 +5321,13 @@ async def test_resolve_salary_local_fallback_is_the_runs_local_scraper_model(mon
     monkeypatch.setattr(config, 'SCRAPER_MODEL_OVERRIDE', override)
     asked = []
 
-    async def _down(*args, **kwargs):
-        raise RuntimeError('tools_llm_remote_openrouter is not running')
-
-    async def _local(prompt, model=None, purpose_slug=None, **kwargs):
+    async def _local(prompt, system, model, max_tokens, purpose_slug, output_format=None, temperature=None):
         asked.append(model)
         return ('{"kind": "range", "ranges": [{"minimum": 80000, "maximum": 100000, "currency": "EUR", '
                 '"period": "year", "quote": "€80,000 to €100,000"}]}')
 
-    monkeypatch.setattr(salary, 'chat_openrouter_tool', as_tool(_down))
-    monkeypatch.setattr(salary, 'generate_local', _local)
+    monkeypatch.setattr(salary, 'chat_openrouter_tool', triage.chat_openrouter_tool)
+    monkeypatch.setattr(triage, '_generate_local', _local)
     await salary.resolve_salary({'salary': 'about €80,000 to €100,000, plus bonus', 'description': ''})
     assert asked == [expected]
 

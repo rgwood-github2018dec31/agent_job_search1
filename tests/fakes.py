@@ -34,7 +34,7 @@ def as_tool(fake_chat):
     ChatReply.tool_arguments against the call's real schema, as production checks them. Content
     holding no JSON object is passed on as the raw arguments, so it raises UnusableToolCallError.
     '''
-    async def fake_tool(prompt, tool_name, tool_description, parameters, **kwargs):
+    async def fake_tool(prompt, tool_name, tool_description, parameters, local_purpose_slug='', **kwargs):
         reply = await fake_chat(prompt, **kwargs)
         try:
             arguments = json.dumps(extract_json_object(reply.content))

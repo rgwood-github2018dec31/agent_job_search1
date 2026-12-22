@@ -340,6 +340,7 @@ async def chat_openrouter_tool(
     prompt: str, tool_name: str, tool_description: str, parameters: dict, system: str = '',
     model: str = MODEL_NAME_SINGLE_TURN, max_tokens: int | None = None,
     timeout_seconds: float = LLM_MCP_SINGLE_TURN_TIMEOUT_SECONDS, temperature: float | None = None,
+    local_purpose_slug: str = '',
 ) -> tuple[dict, ChatReply]:
     '''One completion that must answer by calling `tool_name` (forced through `tool_choice`):
     (its arguments, checked against the JSON schema `parameters`; the reply).
@@ -352,11 +353,15 @@ async def chat_openrouter_tool(
     In shadow mode the schema gains an optional `confidence`, cut from the arguments into
     `reply.confidence`; the local model, which has no function calls, is asked for the same
     arguments as a JSON object in text.
+
+    A local model gets the schema as Ollama's `format`, which constrains decoding to it, and is logged
+    by tools_llm_local under `local_purpose_slug` (default: the call site in kebab case).
     '''
     call_site = job_trace.caller_name()
     if route_for(model) == 'ollama':
         reply = await _chat_local_as_reply(local_tool_request(prompt, tool_name), system, model, max_tokens,
-                                           temperature, call_site, output_format=parameters, tool_name=tool_name)
+                                           temperature, call_site, output_format=parameters, tool_name=tool_name,
+                                           purpose_slug=local_purpose_slug)
         return reply.tool_arguments(tool_name, parameters), reply
     shadowing = shadow.active()
     if shadowing:
@@ -430,7 +435,7 @@ def local_purpose_slug(call_site: str) -> str:
 
 async def _chat_local_as_reply(
     prompt: str, system: str, model: str, max_tokens: int | None, temperature: float | None, call_site: str,
-    output_format: dict | None = None, tool_name: str = '',
+    output_format: dict | None = None, tool_name: str = '', purpose_slug: str = '',
 ) -> ChatReply:
     '''One single-turn call on a local model (Choose Model Per Task), as a ChatReply: free, served by
     LLM_LOCAL_PROVIDER. A forced function call (`tool_name`) is answered as JSON constrained to its schema and
@@ -440,7 +445,8 @@ async def _chat_local_as_reply(
     trace = {'transport': 'ollama', 'call_site': call_site, 'model': model, 'system': system, 'prompt': prompt,
              **({'tool': tool_name} if tool_name else {})}
     try:
-        content = await _generate_local(prompt, system, model, max_tokens, purpose_slug=local_purpose_slug(call_site),
+        content = await _generate_local(prompt, system, model, max_tokens,
+                                        purpose_slug=purpose_slug or local_purpose_slug(call_site),
                                         output_format=output_format, temperature=temperature)
     except Exception as ex:
         job_trace.record('llm_call', **trace, error=unwrap_exception(ex), seconds=round(time.monotonic() - started, 2))

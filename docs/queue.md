@@ -30,15 +30,7 @@ The cause is not known. It may be longer thinking when GLM is made to call a fun
 - If the function call is no slower, drop GLM from `MODEL_NAME_RATING_TEXT_REPLY`. Otherwise record the cause
   in requirements.md (Known open issues) and keep it in text.
 
-## 2. Ask the local salary fallback with its schema (queued 2026-12-21)
-
-When the remote salary reader fails, `salary._ask_model` asks `MODEL_NAME_SALARY_LOCAL_FALLBACK` through
-`generate_local` with free JSON in text. `chat_openrouter_tool` already sends a local model's forced call to Ollama
-with the schema as `format` (decoding constrained to it), so the fallback can use the same schema as the remote call.
-Done: the fallback goes through `chat_openrouter_tool`, keeps `LLM_LOCAL_PURPOSE_SALARY` as its purpose slug, and
-`_ANSWER_FORMAT_LOCAL` is gone. First step: check that `_chat_local_as_reply` can carry the purpose slug.
-
-## 3. Replay the sites moved to forced calls in both forms (queued 2026-12-21)
+## 2. Replay the sites moved to forced calls in both forms (queued 2026-12-21)
 
 On 2026-12-21 queries, location classify/guess, company identity, blacklist, repost, salary, pay estimate, evidence
 relocation and page sections moved from JSON in text to a forced function call, without the per-site replay
@@ -47,7 +39,7 @@ and any site that answers worse moved back with its reason in `TEXT_REPLY_ALLOWE
 `scripts/replay_forced_tool_ab.py` past the rater and gate fields (the Job Traces hold each call's prompt); the live
 replay costs cents and needs a go-ahead.
 
-## 4. Move the Job Location model to forced calls when it is wired in (queued 2026-12-21)
+## 3. Move the Job Location model to forced calls when it is wired in (queued 2026-12-21)
 
 `location_model.ask` and `adjudicate` still ask JSON in text; they run only in `scripts/replay_location_model.py`.
 Converting them now would change what that replay compares. Done: both ask `chat_openrouter_tool` with a schema, and

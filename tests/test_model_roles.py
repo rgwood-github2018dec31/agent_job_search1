@@ -146,19 +146,13 @@ async def test_the_extract_loop_asks_a_local_model_on_the_local_server(monkeypat
 
 async def test_salary_on_the_local_model_has_no_second_local_ask(monkeypatch):
     model_roles.set_sides(local=['salary'], explicit_all=True)
-    calls, fallback_calls = [], []
+    calls = []
 
     async def failing_chat(prompt, model=None, **kwargs):
         calls.append(model)
         raise RuntimeError('local model down')
 
-    async def no_fallback(*args, **kwargs):
-        fallback_calls.append(kwargs.get('model'))
-        raise RuntimeError('fallback asked')
-
     monkeypatch.setattr(salary, 'chat_openrouter_tool', as_tool(failing_chat))
-    monkeypatch.setattr(salary, 'generate_local', no_fallback)
     with pytest.raises(RuntimeError, match='local model down'):
         await salary._ask_model('prompt', 'CA$100K', None)
-    assert calls == [LOCAL]
-    assert fallback_calls == [], 'the fallback asked the model that had just failed'
+    assert calls == [LOCAL], 'the fallback asked the model that had just failed'
