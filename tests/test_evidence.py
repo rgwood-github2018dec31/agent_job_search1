@@ -3,6 +3,11 @@
 import pytest
 from agentic_job_search import evidence, job_trace
 from agentic_job_search.evidence import Claim
+from agentic_job_search.triage import UnusableToolCallError
+from fakes import as_tool, chat_reply
+
+# Imported before conftest's autouse stub replaces it.
+_REAL_FIND_MISSING_CITED_PASSAGES = evidence._find_missing_cited_passages
 
 # The page text of linkedin-4477326789 (2026-10-16), trimmed to its header.
 OVERSTORY_PAGE = '''Overstory
@@ -167,3 +172,23 @@ def test_a_case_join_keeps_word_boundaries_elsewhere():
     assert evidence.find_quote('UK', 'Remote in Ukraine') is None
     assert evidence.find_quote('LinkedIn', 'Apply on LinkedIn today') is not None
     assert evidence.find_quote('Onsite', 'Hybrid or Remote') is None
+
+
+async def test_the_relocation_call_is_a_forced_call_and_its_answer_is_checked(monkeypatch):
+    '''2026-12-21: the passages come back as a forced call's arguments, checked against its schema.'''
+    async def fake_chat(prompt, **kwargs):
+        return chat_reply('{"passages": {"0": "We work in English."}}', 0.001)
+
+    monkeypatch.setattr(evidence, '_find_missing_cited_passages', _REAL_FIND_MISSING_CITED_PASSAGES)
+    monkeypatch.setattr(evidence, 'chat_openrouter_tool', as_tool(fake_chat))
+    stats = {}
+    claim = Claim('language', 'english', 'english only')
+    passages, _note = await evidence._find_missing_cited_passages('site', 'job', [claim], 'src', stats)
+    assert passages == {'0': 'We work in English.'} and stats['cost'] == pytest.approx(0.001)
+
+    async def broken(prompt, **kwargs):
+        return chat_reply('{"passages": ["not", "an object"]}', 0.001)
+
+    monkeypatch.setattr(evidence, 'chat_openrouter_tool', as_tool(broken))
+    with pytest.raises(UnusableToolCallError, match='passages'):
+        await evidence._find_missing_cited_passages('site', 'job', [claim], 'src', stats)

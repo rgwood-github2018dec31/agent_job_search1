@@ -30,7 +30,7 @@ from typing import Any
 from agentic_job_search import job_trace
 from agentic_job_search.config import EVIDENCE_MIN_QUOTE_CHARS
 from agentic_job_search.model_roles import model_for
-from agentic_job_search.triage import chat_openrouter
+from agentic_job_search.triage import UnusableToolCallError, chat_openrouter_tool
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +166,7 @@ For EACH claim, find the passage of the SOURCE that states it, and copy that pas
 is written in the SOURCE: same language, same words, no paraphrase, at most two sentences. If the
 SOURCE does not state the claim, give an empty string. Never invent a passage.
 
-Return ONLY a JSON object, no prose and no code fence:
+Call submit_passages with these arguments:
 {{"passages": {{"<claim id>": "<passage copied from the SOURCE, or empty>", ...}}}}
 
 CLAIMS:
@@ -177,6 +177,13 @@ CLAIMS:
 --- END SOURCE ---
 '''
 
+_PASSAGES_TOOL_NAME = 'submit_passages'
+_PASSAGES_TOOL_DESCRIPTION = 'Submit, per claim id, the passage of the SOURCE that states it, or an empty string.'
+_PASSAGES_TOOL_PARAMETERS = {
+    'type': 'object', 'required': ['passages'],
+    'properties': {'passages': {'type': 'object', 'additionalProperties': {'type': ['string', 'null']}}},
+}
+
 
 async def _find_missing_cited_passages(call_site: str, subject: str, claims: list[Claim], source: str,
                                        stage_stats: dict | None) -> tuple[dict[str, str], str]:
@@ -186,18 +193,17 @@ async def _find_missing_cited_passages(call_site: str, subject: str, claims: lis
         [{'id': str(i), 'field': c.field, 'value': c.value, 'cited': c.quote} for i, c in enumerate(claims)],
         ensure_ascii=False, indent=1, default=str,
     )
-    reply = await chat_openrouter(_FIND_PASSAGES_PROMPT.format(claims=listed, source=source), model=model_for('evidence'))
+    try:
+        arguments, reply = await chat_openrouter_tool(
+            _FIND_PASSAGES_PROMPT.format(claims=listed, source=source), _PASSAGES_TOOL_NAME,
+            _PASSAGES_TOOL_DESCRIPTION, _PASSAGES_TOOL_PARAMETERS, model=model_for('evidence'))
+    except UnusableToolCallError as ex:
+        if stage_stats is not None:
+            stage_stats['cost'] = stage_stats.get('cost', 0.0) + ex.cost_usd
+        raise
     if stage_stats is not None:
         stage_stats['cost'] = stage_stats.get('cost', 0.0) + reply.cost_usd
-
-    def coerce(obj: dict) -> dict[str, str]:
-        passages = obj['passages']
-        if not isinstance(passages, dict):
-            raise TypeError(f'"passages" is {type(passages).__name__}, not an object')
-        return {str(k): str(v or '') for k, v in passages.items()}
-
-    passages = reply.parse(coerce, what=f'finding cited passages for {call_site} ({subject})')
-    return passages, reply.describe()
+    return {str(k): str(v or '') for k, v in arguments['passages'].items()}, reply.describe()
 
 
 async def verify_claims(

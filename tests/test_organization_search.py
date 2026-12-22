@@ -9,7 +9,7 @@ import yaml
 from agentic_job_search import applied_organizations, company_domain, organization_search, web_search
 from agentic_job_search.applied_organizations import AppliedOrganization
 from agentic_job_search.company_domain import CompanyIdentity
-from fakes import chat_reply
+from fakes import as_tool, chat_reply
 from pypdf import PdfWriter
 from pypdf.annotations import Link
 
@@ -266,7 +266,7 @@ async def test_step_2_an_option_whose_quote_is_not_in_the_input_is_dropped(monke
     second = {'options': [_option('no match', 4)]}
     model = _FakeModel(first, second)
     monkeypatch.setattr(organization_search, 'chat_openrouter_tool', model)
-    monkeypatch.setattr(organization_search.evidence, 'chat_openrouter', _no_relocation)
+    monkeypatch.setattr(organization_search.evidence, 'chat_openrouter_tool', as_tool(_no_relocation))
 
     match = await organization_search.search_organization('Vorlix', '', None, 'Vorlix builds retail AI.', _RECORDS, {})
 
