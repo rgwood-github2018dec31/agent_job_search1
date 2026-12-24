@@ -240,7 +240,7 @@ scripts/
   shadow_report.py                # Local vs remote decision agreement per call site, by the local model's confidence
   replay_forced_tool_ab.py        # JSON in text vs a forced function call, rater and gate fields, on saved calls (costs cents)
   replay_salary_strict.py         # Old vs strict salary reading over every saved Salary: line; free, no model calls
-  release_wrong_sponsorship_rejections.py  # One-time release of jobs the pre-2026-10-27 sponsorship rule rejected outside sponsorship_required_in
+  release_wrong_rejections.py     # Release of recent jobs the sponsorship or posting-language rule rejected and, once fixed, now passes
   compare_company_overlap_models.py  # Local vs remote models on Decide Company Overlap over the labelled overlap pairs (costs cents)
   compare_scraper_models.py       # The same Stage 1b queries with several scraper models (OpenRouter and local); listings, overlap, time (drives the account)
   compare_scraper_models_offline.py  # Single Stage 1b turns on saved search-page snapshots per local model: valid, safe tool call, time (no account traffic)

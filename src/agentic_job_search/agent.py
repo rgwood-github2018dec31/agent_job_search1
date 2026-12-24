@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import AsyncExitStack, aclosing
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
@@ -86,6 +86,9 @@ from agentic_job_search.config import (
     COMPANY_ABOUT_PAGE_VIA_SIGNED_IN_BROWSER,
     CONSOLE_BANNER_WIDTH,
     COST_DELTA_DISPLAY_TOLERANCE_USD,
+    ENGLISH_FUNCTION_WORDS,
+    ENGLISH_PROSE_MIN_WORD_SHARE,
+    ENGLISH_PROSE_MIN_WORDS,
     EXTRACT_CITED_FIELDS,
     EXTRACT_RESUBMIT_UNGROUNDED,
     FAILED_QUERIES_NAMED_MAX,
@@ -221,7 +224,7 @@ from agentic_job_search.linkedin_signed_out import (
     read_job_company_slug_signed_out,
     read_job_page_signed_out,
 )
-from agentic_job_search.location import classify_location, is_eu_member, location_token_matches
+from agentic_job_search.location import EUROPEAN_UNION_NAMES, classify_location, is_eu_member, location_token_matches
 from agentic_job_search.model_roles import model_for
 from agentic_job_search.posting_age import ask_posting_age
 from agentic_job_search.role_languages_estimate import estimate_role_languages
@@ -525,7 +528,16 @@ def _sponsorship_prompt_section() -> str:
         f'If the job is located in {joined} and the posting does NOT explicitly state that visa '
         'sponsorship is available (e.g., "we sponsor visas", "H-1B sponsorship available", '
         '"willing to sponsor"), rate it **1**.\n'
+        + _sponsorship_exception_text()
     )
+
+
+def _sponsorship_exception_text() -> str:
+    '''The exception to the sponsorship rule for a job also open to a place the user may work in, or ''.'''
+    if not (places := preferences.right_to_live_and_work_in()):
+        return ''
+    return (f'This rule does not apply when the job is also open to people in {" or ".join(places)}, e.g. '
+            '"anywhere in Canada or the United States": the candidate needs no sponsorship there.\n')
 
 
 def _work_rights_prompt_section() -> str:
@@ -3637,8 +3649,40 @@ async def verify_extract(candidate: dict, extract: dict, stage_stats: dict, use_
         )
         extract['salary'] = ''
         statuses['salary'] = evidence.STATUS_REJECTED
+    correct_posting_language(extract, subject)
     extract['evidence'] = statuses
     return statuses
+
+
+_WORD_RE = re.compile(r'[^\W\d_]+')
+
+
+def english_word_share(text: str) -> float:
+    '''The share of the words of `text` that are ENGLISH_FUNCTION_WORDS; 0 for a text shorter than
+    ENGLISH_PROSE_MIN_WORDS, which is too short to tell.'''
+    words = _WORD_RE.findall(text.lower())
+    if len(words) < ENGLISH_PROSE_MIN_WORDS:
+        return 0.0
+    return sum(word in ENGLISH_FUNCTION_WORDS for word in words) / len(words)
+
+
+def correct_posting_language(extract: dict, subject: str) -> None:
+    '''Set `posting_language` to english, in place, when the model named a language the user does not
+    read but the posting's own prose is English.
+
+    Exa can return LinkedIn's page with its labels in another language, and the model then named the
+    labels' language: 9 of 36 posting-language rejections, 2026-12-15 to 12-22. `description` is cut
+    from the page by code, so its words are the posting's and never a translation.
+    '''
+    named = foreign_posting_language(extract)
+    if not named or _unsupported_language('english'):
+        return
+    share = english_word_share(regex_source_text(extract))
+    if share >= ENGLISH_PROSE_MIN_WORD_SHARE:
+        logger.info(f'Posting language: {subject}: the model said {named!r}, but {share:.0%} of the description is common '
+                    f'English words (ENGLISH_PROSE_MIN_WORD_SHARE {ENGLISH_PROSE_MIN_WORD_SHARE:.0%}); set to english')
+        job_trace.record('posting_language_corrected', model_said=named, english_word_share=round(share, 3))
+        extract['posting_language'] = 'english'
 
 
 # Words the extractor wraps around a country when the requirement is the country itself ('Canada
@@ -3780,13 +3824,33 @@ def format_extract_text(candidate: dict, extract: dict) -> str:
     return '\n'.join(lines)
 
 
-def sponsorship_rejected(location: str, full_text: str) -> bool:
-    '''Return True if the job needs a sponsorship the user requires and the posting does not offer it.'''
+def place_with_work_rights(location: str, place_names: Iterable[str] = ()) -> str:
+    '''The first place the job names where the user may work without a visa, or ''.
+
+    `place_names` are the classifier's names for `location`. An EU member state counts when
+    `right_to_live_and_work_in` lists the European Union.
+    '''
+    names = [location, *place_names]
+    for place in preferences.right_to_live_and_work_in():
+        if any(location_token_matches(place, name) for name in names):
+            return place
+        if place in EUROPEAN_UNION_NAMES and (member := next((name for name in names if is_eu_member(name)), '')):
+            return member
+    return ''
+
+
+def sponsorship_rejected(location: str, full_text: str, place_names: Iterable[str] = ()) -> bool:
+    '''Return True if the job needs a sponsorship the user requires and the posting does not offer it.
+
+    A job also open to a place the user may work in needs none: "anywhere in Canada or the United
+    States" was rejected for naming the United States (StackAdapt 4505446105, 2026-12-22).
+    '''
     sponsorship_locations = preferences.sponsorship_required_in()
     # Folded HERE rather than in the accessor: the preference holds place names, and a name folded
     # on the way in cannot be unfolded on the way out. This rule is still a substring match, unlike
     # the two geographic lists -- see AGENTS.md.
-    needs_sponsorship = any(loc.casefold() in location.casefold() for loc in sponsorship_locations)
+    needs_sponsorship = (any(loc.casefold() in location.casefold() for loc in sponsorship_locations)
+                         and not place_with_work_rights(location, place_names))
     # A demand for current US authorization places the role in the US whatever its location says; a
     # bare "no sponsorship" names no country and counts only where the user needs it (2026-10-27).
     us_needs_sponsorship = any(_names_us(loc) for loc in sponsorship_locations)
@@ -3842,9 +3906,11 @@ async def apply_hard_rules(candidate: dict, extract: dict) -> str | None:
     if posted and (date.today() - posted).days > JOB_STALE_AGE_DAYS:
         return fired('stale', f'posting older than {JOB_STALE_AGE_DAYS} days ({posted.isoformat()})', **stale_inputs)
     passed('stale', **stale_inputs)
+    place_names = extract.get('place_names') or []
     sponsorship_inputs = {'location': extract['location'],
-                          'sponsorship_required_in': list(preferences.sponsorship_required_in())}
-    if sponsorship_rejected(extract['location'], full_text):
+                          'sponsorship_required_in': list(preferences.sponsorship_required_in()),
+                          'place_with_work_rights': place_with_work_rights(extract['location'], place_names)}
+    if sponsorship_rejected(extract['location'], full_text, place_names):
         return fired('sponsorship', 'job without explicit visa sponsorship', **sponsorship_inputs)
     passed('sponsorship', **sponsorship_inputs)
     known_languages = preferences.languages()

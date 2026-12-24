@@ -79,8 +79,9 @@ EXTRACT_PROPERTIES = with_quotes({
     'language_requirement': {'type': 'string', 'description': (
         'Languages the posting REQUIRES (not nice-to-haves), comma-separated lowercase, e.g. "english, german"')},
     'posting_language': {'type': 'string', 'description': (
-        'Language the PAGE ITSELF is written in, lowercase, e.g. "french"; the original title is the '
-        'clearest tell')},
+        'Language the job description\'s own sentences are written in, lowercase, e.g. "french". Ignore '
+        'LinkedIn\'s labels around them (posting age, applicant count, place name, "<title> at <company>"), '
+        'which may be in another language; quote a sentence of the description')},
     'stated_working_language': {'type': 'string', 'description': STATED_WORKING_LANGUAGE_FIELD_DESCRIPTION},
     'residency_scope': {'type': 'string', 'enum': ['country_only', 'area_wide', ''], 'description': (
         '"country_only" if the holder must LIVE in the country the job is advertised in ("Remote within '

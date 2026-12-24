@@ -74,6 +74,9 @@ EU_MEMBER_STATES = frozenset({
     'Slovakia', 'Slovenia', 'Spain', 'Sweden',
 })
 
+# How a preference may write the area whose countries are EU_MEMBER_STATES.
+EUROPEAN_UNION_NAMES = ('European Union', 'EU')
+
 # Spellings used interchangeably with the canonical names above.
 _EU_ALIASES = frozenset({
     'Czech Republic', 'The Netherlands', 'Holland', 'Republic of Ireland', 'Hellas',

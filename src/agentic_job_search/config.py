@@ -1311,6 +1311,16 @@ EXTRACT_CITED_FIELDS = (
     'language_requirement', 'posting_language', 'stated_working_language',
     'residency_scope', 'relocation', 'education_requirement', 'is_agency', 'end_client',
 )
+# Detect Posting Language: a description at or above this share of common English words is English
+# prose, whatever language the model named. Over 36 postings rejected for their language (2026-12-15
+# to 12-22), English ones under translated LinkedIn labels measured 0.17-0.25 and foreign ones,
+# including bilingual French/English, at most 0.11.
+ENGLISH_PROSE_MIN_WORD_SHARE = 0.15
+ENGLISH_PROSE_MIN_WORDS = 50
+ENGLISH_FUNCTION_WORDS = frozenset({
+    'the', 'and', 'of', 'to', 'in', 'with', 'for', 'you', 'we', 'our', 'is', 'are', 'will', 'on', 'as',
+    'your', 'an', 'this', 'that', 'be', 'or', 'from',
+})
 # Write Job Audit (job_audit.py): one job per run rendered as a PDF, on unless --no-job-audit.
 JOB_AUDIT_ENABLED = True
 # The render runs `uv run --with reportlab`; the first run on a machine also installs reportlab.

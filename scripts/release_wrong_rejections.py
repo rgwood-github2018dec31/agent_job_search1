@@ -1,35 +1,40 @@
-'''One-time release of jobs the sponsorship hard rule rejected outside the user's sponsorship locations.
+'''Release of jobs a hard rule rejected wrongly, once the rule is fixed.
 
-Until 2026-10-27 the "no sponsorship" patterns, which name no country, rejected a posting anywhere:
-43 of the 48 sponsorship rejections on record were Canada and EU roles the user may already work in.
+Two rules are checked, each with its current code:
+- sponsorship (`agent.sponsorship_rejected`): until 2026-10-27 "no sponsorship" rejected a posting in any
+  country, and until 2026-12-24 "anywhere in Canada or the United States" was rejected for naming the US;
+- posting language (`agent.correct_posting_language`): until 2026-12-24 an English posting under LinkedIn
+  labels in another language was rejected as written in that language.
 Each such job has a processed record, so every later run deduped it away.
 
-A job qualifies when its saved posting is a `job without explicit visa sponsorship` auto-reject saved
-within JOB_STALE_AGE_DAYS, and the fixed rule (`agent.sponsorship_rejected`) now passes it. Releasing
+A job qualifies when its saved posting is an auto-reject by one of these rules, saved within
+JOB_STALE_AGE_DAYS, and the fixed rule now passes it (another rule may still reject it). Releasing
 it moves its processed record(s) and the saved auto-reject posting to run_dir/_pending_delete/. The next
 run rates it, and notifies it if it rates high enough, when a search lists it again; `--write-ids`
 writes the jobs as a `--job-ids` file, to rate them now without waiting for that.
 
 Usage:
-    uv run python scripts/release_wrong_sponsorship_rejections.py                 # dry run: list them
-    uv run python scripts/release_wrong_sponsorship_rejections.py --write-ids run_dir/wrong_sponsorship.tsv
-    uv run python scripts/release_wrong_sponsorship_rejections.py --apply         # release them
+    uv run python scripts/release_wrong_rejections.py                 # dry run: list them
+    uv run python scripts/release_wrong_rejections.py --write-ids run_dir/wrong_rejections.tsv
+    uv run python scripts/release_wrong_rejections.py --apply         # release them
 '''
 
 import argparse
 import logging
 import re
 import shutil
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import agentic_job_search.tools_generic as tools
-from agentic_job_search.agent import sponsorship_rejected
+from agentic_job_search.agent import correct_posting_language, foreign_posting_language, sponsorship_rejected
 from agentic_job_search.config import JOB_STALE_AGE_DAYS
 
-logger = logging.getLogger('release_wrong_sponsorship_rejections')
+logger = logging.getLogger('release_wrong_rejections')
 
-REJECTION_GLOB = 'saved_jobs-*/job_posting-*-auto_rejected_job_without_explicit_visa_sponsorship-*.md'
+SPONSORSHIP_REJECTION_GLOB = 'saved_jobs-*/job_posting-*-auto_rejected_job_without_explicit_visa_sponsorship-*.md'
+LANGUAGE_REJECTION_GLOB = 'saved_jobs-*/job_posting-*-auto_rejected_posting_written_in_an_unsupported_language_*.md'
 SAVED_NAME_RE = re.compile(r'job_posting-(?P<job_id>\d+)-rating_\d+-(?P<company>[^-]+)-')
 SAVED_DIR_DATE_FORMAT = '%Y%b%d'
 FIELD_RE = r'^{name}: (?P<value>.*)$'
@@ -40,11 +45,30 @@ def _field(text: str, name: str) -> str:
     return match['value'].strip() if match else ''
 
 
+def _sponsorship_still_rejects(text: str) -> bool:
+    return sponsorship_rejected(_field(text, 'Location'), text)
+
+
+def _language_still_rejects(text: str) -> bool:
+    # The saved posting is header lines, a blank line, then the description.
+    description = text.strip().partition('\n\n')[2]
+    extract = {'posting_language': _field(text, 'Posting written in'), 'description': description}
+    correct_posting_language(extract, _field(text, 'Company'))
+    return bool(foreign_posting_language(extract))
+
+
+RULES = {SPONSORSHIP_REJECTION_GLOB: _sponsorship_still_rejects, LANGUAGE_REJECTION_GLOB: _language_still_rejects}
+
+
 def find_wrong_rejections(run_dir: Path) -> list[dict]:
-    '''Recent sponsorship auto-rejects that the fixed rule would let through, with a processed record.'''
+    '''Recent auto-rejects that the fixed rules would let through, with a processed record.'''
+    return [job for glob, still_rejects in RULES.items() for job in _wrong_rejections_by(run_dir, glob, still_rejects)]
+
+
+def _wrong_rejections_by(run_dir: Path, glob: str, still_rejects: Callable[[str], bool]) -> list[dict]:
     oldest = date.today() - timedelta(days=JOB_STALE_AGE_DAYS)
     jobs = []
-    for posting in sorted(run_dir.glob(REJECTION_GLOB)):
+    for posting in sorted(run_dir.glob(glob)):
         saved_on = datetime.strptime(posting.parent.name.removeprefix('saved_jobs-'), SAVED_DIR_DATE_FORMAT).date()
         if saved_on < oldest:
             continue
@@ -53,7 +77,7 @@ def find_wrong_rejections(run_dir: Path) -> list[dict]:
         # The auto-reject heading itself says 'sponsorship', which would hide a posting that never does.
         text = posting.read_text(encoding='utf-8').partition('\n')[2]
         location = _field(text, 'Location')
-        if sponsorship_rejected(location, text):
+        if still_rejects(text):
             logger.info(f"still rejected by the fixed rule: {name['job_id']} {name['company']} ({location})")
             continue
         records = list((run_dir / 'processed_jobs').glob(f"job_posting-linkedin-{name['job_id']}-*.yaml"))
@@ -89,7 +113,7 @@ def main() -> None:
         logger.info('Dry run: nothing released (pass --apply)')
         return
 
-    backup_dir = tools.RUN_DIR / '_pending_delete' / f"wrong_sponsorship_rejections-{datetime.now().strftime('%Y%b%d')}"
+    backup_dir = tools.RUN_DIR / '_pending_delete' / f"wrong_rejections-{datetime.now().strftime('%Y%b%d')}"
     backup_dir.mkdir(parents=True, exist_ok=True)
     for job in jobs:
         for path in [*job['records'], job['posting']]:

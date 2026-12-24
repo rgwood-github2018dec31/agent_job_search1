@@ -164,6 +164,9 @@ PAGES_IN_ANOTHER_LANGUAGE = {
     'korean': ('Acme Data Machine Learning Engineer — 오스트리아 빈 | LinkedIn 채용공고', '오스트리아 빈', '15시간 전'),
     'arabic': ('\u200fMachine Learning Engineer\u200f في \u200fAcme Data\u200f — \u200fالاتحاد الأوروبي\u200f | وظائف LinkedIn',
                'الاتحاد الأوروبي', 'قبل ‏‏١٩‏ساعة‏'),
+    # These end like an English title (2026-12-22), and were read as English until 2026-12-24.
+    'portuguese': ('Machine Learning Engineer na empresa Acme Data — França | LinkedIn Jobs', 'França', 'Há 6 dias'),
+    'thai': ('Machine Learning Engineer ที่ Acme Data — บัลแกเรีย | LinkedIn Jobs', 'บัลแกเรีย', '1 วันก่อน'),
 }
 
 
@@ -183,6 +186,10 @@ def page_in_another_language(language: str) -> str:
 
 - https://uk.linkedin.com/company/acme-data?trk=public_jobs_topcard-org-name
 ''', title=title)
+
+
+def test_an_english_job_page_is_not_in_another_language():
+    assert not lx.is_job_page_in_another_language(JOB_TITLE, JOB_CONTENT)
 
 
 @pytest.fixture

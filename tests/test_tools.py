@@ -1553,6 +1553,28 @@ async def test_apply_hard_rules_no_sponsorship_outside_sponsorship_locations_pas
     assert await agent.apply_hard_rules(_make_candidate(), extract) is None
 
 
+@pytest.mark.parametrize('location,place_names', [
+    ('Canada (Remote, anywhere in Canada or the United States)', []),   # StackAdapt 4505446105, 2026-12-22
+    ('Toronto or New York, United States', ['Toronto', 'Canada', 'New York', 'United States']),
+    ('Spain or United States (Remote)', ['Spain', 'United States']),    # an EU member state
+])
+async def test_apply_hard_rules_a_job_also_open_where_the_user_may_work_needs_no_sponsorship(
+        monkeypatch, location, place_names):
+    monkeypatch.setattr(preferences, 'right_to_live_and_work_in', lambda: ('Canada', 'European Union'))
+    extract = _make_extract(location=location, place_names=place_names, description=_NEUTRAL_DESCRIPTION)
+    assert await agent.apply_hard_rules(_make_candidate(), extract) is None
+
+
+@pytest.mark.parametrize('location,description', [
+    ('United States (Remote)', _NEUTRAL_DESCRIPTION),
+    ('Canada or the United States (Remote)', 'Must be authorized to work in the US without sponsorship.'),
+])
+async def test_apply_hard_rules_work_rights_elsewhere_do_not_open_a_us_only_job(monkeypatch, location, description):
+    monkeypatch.setattr(preferences, 'right_to_live_and_work_in', lambda: ('Canada', 'European Union'))
+    extract = _make_extract(location=location, place_names=['United States'], description=description)
+    assert 'sponsorship' in (await agent.apply_hard_rules(_make_candidate(), extract) or '')
+
+
 async def test_apply_hard_rules_us_auth_ignored_when_us_needs_no_sponsorship(monkeypatch):
     monkeypatch.setattr(preferences, 'sponsorship_required_in', lambda: ('United Kingdom',))
     extract = _make_extract(location='Remote', description='Must be authorized to work in the US.')
@@ -6069,6 +6091,40 @@ def test_language_share_text_percentages_add_to_100():
     assert agent.language_share_text({}) == ''
 
 
+_ENGLISH_PROSE = ('We are looking for an engineer to join our team and you will own the agents that we ship to '
+                  'customers in Europe. ') * 4
+_FRENCH_PROSE = ('Nous recherchons une personne pour rejoindre notre équipe et concevoir des agents que nous '
+                 'livrons à nos clients en Europe. ') * 4
+
+
+@pytest.mark.parametrize('description,model_said,expected', [
+    ('1 วันก่อน\nมาเป็นหนึ่งในผู้สมัคร 25 คนแรก\n' + _ENGLISH_PROSE, 'thai', 'english'),   # Svitla 4504892341, 2026-12-22
+    (_FRENCH_PROSE, 'french', 'french'),
+    (_FRENCH_PROSE * 5 + _ENGLISH_PROSE, 'french', 'french'),       # bilingual, about 0.11 like Hopper's
+    ('We are hiring for the team.', 'thai', 'thai'),                 # too short to tell
+    (_FRENCH_PROSE, 'english', 'english'),                           # only a rejection is ever corrected
+])
+def test_posting_language_is_corrected_only_for_english_prose(description, model_said, expected):
+    extract = _make_extract(description=description, posting_language=model_said)
+    agent.correct_posting_language(extract, 'linkedin:123 Acme')
+    assert extract['posting_language'] == expected
+
+
+def test_posting_language_is_not_corrected_when_english_is_not_the_users(monkeypatch):
+    monkeypatch.setattr(preferences, 'languages', lambda: ('spanish',))
+    extract = _make_extract(description=_ENGLISH_PROSE, posting_language='thai')
+    agent.correct_posting_language(extract, 'linkedin:123 Acme')
+    assert extract['posting_language'] == 'thai'
+
+
+async def test_verify_extract_corrects_the_posting_language():
+    page = f'25 คนแรก\n{_ENGLISH_PROSE}'
+    extract = _make_extract(description=page, page_text=page, location='', posting_language='thai',
+                            quotes={'posting_language': '25 คนแรก'})
+    await agent.verify_extract(_make_candidate(), extract, agent.new_stage_stats(), use_llm=False)
+    assert extract['posting_language'] == 'english'
+
+
 async def test_a_posting_written_in_a_foreign_language_is_rejected():
     '''The user's rule (2026-12-07); a cap at 3 until then.'''
     reason = await agent.apply_hard_rules(_make_candidate(), _make_extract(posting_language='french'))
@@ -7388,6 +7444,15 @@ def test_sponsorship_prompt_prints_place_names_as_written(monkeypatch):
     section = agent._sponsorship_prompt_section()
     assert 'located in USA, United Kingdom and' in section
     assert 'Usa' not in section
+
+
+def test_sponsorship_prompt_excepts_places_with_work_rights(monkeypatch):
+    '''The rater applies this rule too, so the exception in code alone would not save the job.'''
+    monkeypatch.setattr(preferences, 'sponsorship_required_in', lambda: ('United States',))
+    monkeypatch.setattr(preferences, 'right_to_live_and_work_in', lambda: ('Canada', 'European Union'))
+    assert 'also open to people in Canada or European Union' in agent.build_evaluator_instructions()
+    monkeypatch.setattr(preferences, 'right_to_live_and_work_in', lambda: ())
+    assert 'does not apply' not in agent._sponsorship_prompt_section()
 
 
 def test_evaluator_prompt_states_work_rights_as_written(monkeypatch):

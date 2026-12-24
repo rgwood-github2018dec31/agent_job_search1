@@ -245,9 +245,14 @@ def page_links(content: str) -> str:
 def is_job_page_in_another_language(title_field: str, content: str) -> bool:
     '''Whether this is a LinkedIn job page whose labels are not in English, told by what no language
     changes: the site's name ends the title, the job title is a "# " heading, and the page links the
-    posting company from its top card. A login wall or an expired page has no top card.'''
-    _before, sep, site_part = title_field.rpartition(_TITLE_SITE_SEPARATOR)
-    return (bool(sep) and _TITLE_SITE_NAME in site_part and not title_field.endswith(_JOB_TITLE_SUFFIX)
+    posting company from its top card. A login wall or an expired page has no top card.
+
+    "| LinkedIn Jobs" alone does not make a title English: Portuguese, Thai and Indonesian pages end the
+    same way ("Lead AI Engineer na empresa Jobgether — França | LinkedIn Jobs", 2026-12-22), so the
+    English "<title> at <company>" is required too.'''
+    before, sep, site_part = title_field.rpartition(_TITLE_SITE_SEPARATOR)
+    return (bool(sep) and _TITLE_SITE_NAME in site_part
+            and not (title_field.endswith(_JOB_TITLE_SUFFIX) and _TITLE_COMPANY_SEPARATOR in before)
             and _PAGE_HEADING_RE.search(without_page_links(content)) is not None
             and any(marker in page_links(content) for marker in _COMPANY_LINK_MARKERS))
 
