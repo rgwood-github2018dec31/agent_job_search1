@@ -23,10 +23,18 @@ def scanned_pdf(tmp_path, monkeypatch):
     return pdf
 
 
-def _fake_local_chat(calls, ocr_text=JD_TEXT, category='saved_jd', quote='Senior AI Engineer'):
+def _fake_local_chat(calls, ocr_text=JD_TEXT, category='saved_jd', quote='Senior AI Engineer', running=(),
+                     capabilities=('completion', 'vision'), tested=('vision',)):
     async def fake_call(url, tool, args, timeout_seconds=None):
         calls.append(args)
-        assert url == pdf_ocr.LLM_LOCAL_MCP_URL and tool == 'chat'
+        assert url == pdf_ocr.LLM_LOCAL_MCP_URL
+        if tool == 'list_running_models':
+            return json.dumps([{'name': name} for name in running])
+        if tool == 'list_models':
+            return json.dumps({'models': [{'name': name, 'capabilities': list(capabilities),
+                                            'tested_capabilities': {'passed': list(tested)}}
+                                           for name in running]})
+        assert tool == 'chat'
         if args['purpose_slug'] == pdf_ocr.LLM_LOCAL_PURPOSE_PDF_OCR:
             assert args['messages'][0]['images'], 'every OCR call carries the page image'
             content = ocr_text
@@ -48,16 +56,61 @@ async def test_scanned_pdf_is_ocrd_once_and_categorized_locally(scanned_pdf, mon
     await tools.categorize_save_dir_pdfs(save_dir=scanned_pdf.parent)
 
     assert (scanned_pdf.parent / 'cat-saved_jd-IMG_1.pdf').exists()
-    ocr_calls = [c for c in calls if c['purpose_slug'] == pdf_ocr.LLM_LOCAL_PURPOSE_PDF_OCR]
+    chat_calls = [c for c in calls if c.get('purpose_slug')]
+    ocr_calls = [c for c in chat_calls if c['purpose_slug'] == pdf_ocr.LLM_LOCAL_PURPOSE_PDF_OCR]
     assert len(ocr_calls) == 2  # one per page
-    assert all(c['model'] == pdf_ocr.MODEL_NAME_LOCAL_OCR for c in calls)
+    assert all(c['model'] == pdf_ocr.MODEL_NAME_LOCAL_OCR for c in chat_calls)
     # OCR and categorization ask the one model for one window, so it is not reloaded between them
-    assert {c['num_ctx'] for c in calls} == {pdf_ocr.PDF_OCR_NUM_CTX}
+    assert {c['num_ctx'] for c in chat_calls} == {pdf_ocr.PDF_OCR_NUM_CTX}
 
     # The transcription is cached per content: the renamed file is read from it, with no model call.
     calls.clear()
     assert await pdf_ocr.ocr_pdf_pages(scanned_pdf.parent / 'cat-saved_jd-IMG_1.pdf') == [JD_TEXT, JD_TEXT]
     assert calls == []
+
+
+async def test_a_loaded_run_local_model_is_used_for_ocr_and_categorization(scanned_pdf, monkeypatch):
+    calls = []
+    monkeypatch.setattr(pdf_ocr, 'call_mcp_tool',
+                        _fake_local_chat(calls, running=[pdf_ocr.MODEL_NAME_LOCAL_OPTION]))
+    monkeypatch.setattr(tools, '_categorize_pdf_text', _no_remote)
+
+    await tools.categorize_save_dir_pdfs(save_dir=scanned_pdf.parent)
+
+    chat_calls = [c for c in calls if c.get('purpose_slug')]
+    assert len(chat_calls) == 3  # two OCR pages and one categorization
+    assert all(c['model'] == pdf_ocr.MODEL_NAME_LOCAL_OPTION for c in chat_calls)
+
+
+async def test_an_unlisted_loaded_model_keeps_the_default_ocr_model(scanned_pdf, monkeypatch):
+    calls = []
+    monkeypatch.setattr(pdf_ocr, 'call_mcp_tool',
+                        _fake_local_chat(calls, running=['some-other-model']))
+    monkeypatch.setattr(tools, '_categorize_pdf_text', _no_remote)
+
+    await tools.categorize_save_dir_pdfs(save_dir=scanned_pdf.parent)
+
+    chat_calls = [c for c in calls if c.get('purpose_slug')]
+    assert chat_calls and all(c['model'] == pdf_ocr.MODEL_NAME_LOCAL_OCR for c in chat_calls)
+
+
+@pytest.mark.parametrize(('capabilities', 'tested'), [
+    (['completion'], []),                 # loaded but claims no vision
+    (['completion', 'vision'], []),       # supports vision, but not tested on these weights
+    (['completion', 'vision'], ['completion']),   # tested, but vision failed or untested
+])
+async def test_a_loaded_model_without_a_tested_vision_capability_is_not_used(scanned_pdf, monkeypatch,
+                                                                            capabilities, tested):
+    calls = []
+    monkeypatch.setattr(pdf_ocr, 'call_mcp_tool',
+                        _fake_local_chat(calls, running=[pdf_ocr.MODEL_NAME_LOCAL_OPTION],
+                                         capabilities=capabilities, tested=tested))
+    monkeypatch.setattr(tools, '_categorize_pdf_text', _no_remote)
+
+    await tools.categorize_save_dir_pdfs(save_dir=scanned_pdf.parent)
+
+    chat_calls = [c for c in calls if c.get('purpose_slug')]
+    assert chat_calls and all(c['model'] == pdf_ocr.MODEL_NAME_LOCAL_OCR for c in chat_calls)
 
 
 async def test_a_pdf_with_a_text_layer_is_never_ocrd(tmp_path, monkeypatch):

@@ -425,15 +425,14 @@ async def company_matches_applied(candidate: str, title: str = '') -> str | None
             return None
         pdf = _applied_companies.get(verdict.key, '') or records[verdict.key].pdf
         logger.log(logging.DEBUG if verdict.cached else logging.INFO,
-                   f'company_matches_applied: {candidate!r} is {verdict.matched_name!r} of applied organization '
+                   f'{candidate!r} is {verdict.matched_name!r} of applied organization '
                    f'{verdict.key!r} by the overlap model ({verdict.confidence}/{ORGANIZATION_CONFIDENCE_MAX}: '
                    f'{verdict.reasoning}) -> {pdf}')
         return pdf or None
     key, source = hit
     pdf = _applied_companies.get(key, '')
     if fold_exact(candidate) != fold_exact(key):
-        logger.info(f'company_matches_applied: {candidate!r} is listed for applied organization {key!r} '
-                    f'({source}) -> {pdf}')
+        logger.info(f'{candidate!r} -> applied organization {key!r} ({source}) -> {pdf}')
     return pdf or None
 
 

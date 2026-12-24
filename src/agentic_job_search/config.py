@@ -129,6 +129,9 @@ LOCAL_LLM_UNCAPPED_ANSWER_TOKENS = 4096
 # vision models it transcribed most faithfully (one smaller model invented French wording).
 PDF_MIN_TEXT_CHARS = 100
 MODEL_NAME_LOCAL_OCR = 'qwen3.5:9b-q8_0'
+# pdf_ocr.ocr_model_name uses MODEL_NAME_LOCAL_OPTION instead when that model is already loaded on the local
+# server and supports vision and has passed its vision capability test (the user's rule, 2026-12-24), so a
+# run that has the one local model in memory loads no second one.
 PDF_OCR_RENDER_SCALE = 2          # 144 dpi: small print stays legible to the model
 PDF_OCR_MAX_PAGES = 10
 PDF_OCR_TEMPERATURE = 0.0

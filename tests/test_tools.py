@@ -10758,10 +10758,10 @@ async def test_recovery_pass_keeps_seen_a_distinct_count(monkeypatch, caplog):
     assert tools._queries_searched['Staff AI Engineer'] == distinct
 
     line = next(
-        (r.message for r in caplog.records if 'distinct listing(s) of' in r.message), None
+        (r.message for r in caplog.records if ' distinct of ' in r.message), None
     )
     assert line is not None, 'expected the per-query summary line'
-    match = re.search(r'inspected (\d+) distinct listing\(s\) of (\d+) checked', line)
+    match = re.search(r'(\d+) distinct of (\d+) checked', line)
     assert match, f'unexpected summary format: {line}'
     reported_distinct, reported_checked = int(match.group(1)), int(match.group(2))
     assert reported_distinct == distinct
@@ -10784,7 +10784,7 @@ async def test_duplicate_listing_line_makes_no_region_claim(monkeypatch, caplog)
         await _scrape(client, ['Staff AI Engineer'])
 
     # The separate "N but only M distinct" line is gone (2026-10-09): the summary states both counts.
-    dup_lines = [r.message for r in caplog.records if 'distinct listing(s) of' in r.message]
+    dup_lines = [r.message for r in caplog.records if ' distinct of ' in r.message]
     assert dup_lines, 'expected the per-query summary line'
     assert not any('but only' in r.message for r in caplog.records)
     for line in dup_lines:
@@ -12428,7 +12428,7 @@ def test_narration_of_a_clean_query_is_withheld(monkeypatch, caplog):
     messages = [r.getMessage() for r in caplog.records]
     assert not any(NARRATION_LINE in m for m in messages)
     # Reported on the query's summary line by the caller, not on a line of its own.
-    assert withheld == 'narration withheld (1 line(s); DEBUG shows it)', 'the withholding itself is reported'
+    assert withheld == 'narration withheld (1 line(s); DEBUG)', 'the withholding itself is reported'
     assert not any('narration withheld' in m for m in messages)
     assert agent._active_narration is None
     assert not [h for h in agent._PACKAGE_LOGGER.handlers if isinstance(h, agent._WarningCounter)]
@@ -12480,7 +12480,7 @@ def test_the_withheld_note_counts_the_warnings(monkeypatch, caplog):
     monkeypatch.setattr(tools, '_ui_alerts', [])
     with caplog.at_level(logging.INFO, logger='agentic_job_search.agent'):
         withheld = _narrate_one_query(lambda: agent.logger.error('Stage 1b: something broke'))
-    assert withheld == 'narration withheld (1 line(s), 1 warning(s) above, 1 of them error(s); DEBUG shows it)'
+    assert withheld == 'narration withheld (1 line(s), 1 warning(s) above, 1 of them error(s); DEBUG)'
 
 
 NARRATION_LINES_IN_A_LONG_QUERY = 40

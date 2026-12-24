@@ -131,8 +131,8 @@ async def pin_single_turn_endpoints(model: str) -> None:
         report = str(ranking.get('report') or '')
         named = [f'{entry["tag"]} {price_text(price)}' for price, entry in ranked[:1 + SINGLE_TURN_LOG_RUNNERS_UP]]
         # The report's first clause counts the usable endpoints; the rest names every one of them.
-        logger.info(f'Single-turn pin: {model} -> {named[0]} (next: {", ".join(named[1:]) or "none"}; '
-                    f'{report.split(";")[0]}; full ranking at DEBUG)')
+        logger.info(f'Single-turn pin: {model} -> {named[0]}; next {", ".join(named[1:]) or "none"}; '
+                    f'{report.split(";")[0]}')
         logger.debug(f'Single-turn pin: {model} full ranking: {report}')
     else:
         logger.warning(f'Single-turn pin: no endpoint survived for {model}, running unpinned '

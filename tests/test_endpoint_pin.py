@@ -319,5 +319,5 @@ async def test_the_pin_line_names_the_chosen_endpoint_and_the_next_two_only(monk
     report = '44 usable of 55; dropped slowest [...]; kept host1/fp8'
     await _pin_from(monkeypatch, {'ok': True, 'model': 'm/1', 'report': report, 'ranked': ranked})
     line = next(r.getMessage() for r in caplog.records if 'm/1 -> ' in r.getMessage())
-    assert line == ('Single-turn pin: m/1 -> host1/fp8 $0.1000/M (next: host2/fp8 $0.2000/M, host3/fp8 $0.3000/M; '
-                    '44 usable of 55; full ranking at DEBUG)')
+    assert line == ('Single-turn pin: m/1 -> host1/fp8 $0.1000/M; next host2/fp8 $0.2000/M, '
+                    'host3/fp8 $0.3000/M; 44 usable of 55')

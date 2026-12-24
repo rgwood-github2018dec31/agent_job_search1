@@ -72,14 +72,14 @@ _TWO_SIDED = (
 
 # (task, config constant, what it does, why it has one side only).
 _ONE_SIDED = (
-    ('page_fetch', 'MODEL_NAME_PAGE_FETCH', "Stage 2: issues OpenRouter's Exa web_fetch for job and company pages",
-     'the page comes from Exa through an OpenRouter server tool; a local model has no such tool'),
-    ('web_search', 'MODEL_NAME_WEB_SEARCH', "Stage 2: issues OpenRouter's Exa web_search",
-     'the results come from Exa through an OpenRouter server tool; a local model has no such tool'),
-    ('pdf_ocr', 'MODEL_NAME_LOCAL_OCR', 'Start: reads scanned PDFs (page images)',
-     'needs vision; no remote vision model is chosen yet, and the scans may be personal documents'),
-    ('coverage_harvest', 'MODEL_NAME_COVERAGE_HARVEST', "Measure Search Coverage: reads LinkedIn's job emails",
-     'runs as claude -p with the Gmail connector, which only an Anthropic model drives'),
+    ('page_fetch', 'MODEL_NAME_PAGE_FETCH', 'Stage 2: Exa fetch of job and company pages',
+     'Exa server tool via OpenRouter'),
+    ('web_search', 'MODEL_NAME_WEB_SEARCH', 'Stage 2: Exa web search',
+     'Exa server tool via OpenRouter'),
+    ('pdf_ocr', 'MODEL_NAME_LOCAL_OCR', 'Start: reads scanned PDFs',
+     'needs vision; scans may be personal'),
+    ('coverage_harvest', 'MODEL_NAME_COVERAGE_HARVEST', "Coverage: reads LinkedIn's job emails",
+     'needs claude -p with Gmail'),
 )
 
 # Run-scoped overrides that name one model for a task outright (CLI --scraper-model, --rating-model).
@@ -186,25 +186,36 @@ def describe_model(model: str) -> str:
 
 
 def model_role_lines() -> list[str]:
-    '''The startup log's lines: one per task, then the fallbacks.'''
-    lines = []
+    '''The startup log's lines: the shared options once, one per task, then the fallbacks.
+
+    A task's line names a model only when it differs from its side's shared option (MODEL_NAME_REMOTE_OPTION or
+    MODEL_NAME_LOCAL_OPTION) or is a run override; its other option only when it differs from that side's shared
+    option, or why there is none.
+    '''
     known = tasks()
     width = max(map(len, known))
+    shared = {SIDE_REMOTE: config.MODEL_NAME_REMOTE_OPTION, SIDE_LOCAL: config.MODEL_NAME_LOCAL_OPTION}
+    lines = [f'  {side} option: {describe_model(shared[side])}' for side in SIDES]
     for task, entry in known.items():
         override = override_for(task)
         side = _side_of_model(override) if override else side_of(task)
         chosen = override or entry.model(side)
         other_side = SIDE_LOCAL if side == SIDE_REMOTE else SIDE_REMOTE
         other = entry.model(other_side)
-        notes = []
+        bits = []
+        if override or chosen != shared[side]:
+            bits.append(describe_model(chosen))
         if override:
-            notes.append('run override')
+            bits.append('(run override)')
         elif side != entry.default_side:
-            notes.append('switched')
-        alternative = (f'{other_side} option {describe_model(other)}' if other
-                       else f'no {other_side} option: {entry.one_sided_reason}')
-        lines.append(f'  {task:<{width}}  {side:<6} {describe_model(chosen)}'
-                     + (f' ({", ".join(notes)})' if notes else '') + f'  [{alternative}] — {entry.purpose}')
+            bits.append('(switched)')
+        if other is None:
+            bits.append(f'(no {other_side} option: {entry.one_sided_reason})')
+        elif other != shared[other_side]:
+            bits.append(f'(other {other_side} option: {describe_model(other)})')
+        detail = ' '.join(bits)
+        lines.append(f'  {task:<{width}}  {side:<6}' + (f'  {detail}' if detail else '')
+                     + f' — {entry.purpose}')
     lines.append('  fallbacks: rating -> ' + ', '.join(config.MODEL_NAME_RATING_FALLBACKS)
                  + f' then {ANTHROPIC_MODEL_NAME_MEDIUM}; local scraper query -> {config.SCRAPER_REMOTE_MODEL}; '
                  f'salary -> {describe_model(config.MODEL_NAME_SALARY_LOCAL_FALLBACK)}; query -> '

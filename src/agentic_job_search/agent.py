@@ -1646,7 +1646,7 @@ class QueryNarration:
         if not (unfinished or conduct):
             warned = (f', {len(warning_positions)} warning(s) above, {errors_logged} of them error(s)'
                       if warning_positions else '')
-            return f'narration withheld ({len(lines)} line(s){warned}; DEBUG shows it)'
+            return f'narration withheld ({len(lines)} line(s){warned}; DEBUG)'
         why = 'the query did not finish' if unfinished else f'alert(s): {", ".join(conduct)}'
         logger.info(f'{SCRAPER_NARRATION_STAGE}: query "{query}" narration follows ({len(lines)} line(s); {why})')
         shown = range(len(lines))
@@ -2802,7 +2802,7 @@ async def _run_scraper_queries(run_pass: Callable[[str], Awaitable[int | None]],
             })
         withheld = narration.close()
         logger.info(
-            f'Stage 1b: query "{query}" inspected {seen} distinct listing(s) of {calls} checked '
+            f'Stage 1b: "{query}": {seen} distinct of {calls} checked '
             f'[{tools_module.format_status_counts(delta)}], '
             f'{tools_module._candidates_per_query.get(query, 0)} queued'
             + (f'; {withheld}' if withheld else '')

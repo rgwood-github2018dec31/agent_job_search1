@@ -33,6 +33,7 @@ from agentic_job_search.config import (
     LLM_LOCAL_SERVICE_NAME,
     LLM_MCP_CALL_TIMEOUT_SECONDS,
     MODEL_NAME_LOCAL_OCR,
+    MODEL_NAME_LOCAL_OPTION,
     PDF_CATEGORIZE_ANSWER_TOKENS,
     PDF_MIN_TEXT_CHARS,
     PDF_OCR_MAX_PAGES,
@@ -113,16 +114,50 @@ def _chat_content(raw: str, what: str) -> str:
     return content
 
 
-async def _chat(messages: list[dict], purpose_slug: str, what: str, *, num_ctx: int, **extra) -> str:
+async def ocr_model_name() -> str:
+    '''The model OCR and its local categorization use: the run's one local model (MODEL_NAME_LOCAL_OPTION) when it
+    is already loaded on the local server AND both supports vision and has passed its vision capability test
+    (the server's capabilities and tested_capabilities), so only a model proven to read images is reused; else
+    MODEL_NAME_LOCAL_OCR. A failure to ask the server falls back to MODEL_NAME_LOCAL_OCR.'''
+    if MODEL_NAME_LOCAL_OPTION == MODEL_NAME_LOCAL_OCR:
+        return MODEL_NAME_LOCAL_OCR
+    try:
+        raw = await call_mcp_tool(LLM_LOCAL_MCP_URL, 'list_running_models', {})
+        running = json.loads(raw) if raw.strip() else []
+        loaded = {entry.get('name') for entry in running if isinstance(entry, dict)} if isinstance(running, list) else set()
+    except Exception as ex:
+        logger.warning(f'PDF OCR: could not list the loaded local models ({type(ex).__name__}: {ex}); '
+                       f'using {MODEL_NAME_LOCAL_OCR}')
+        return MODEL_NAME_LOCAL_OCR
+    if MODEL_NAME_LOCAL_OPTION not in loaded:
+        return MODEL_NAME_LOCAL_OCR
+    try:
+        listing = json.loads(await call_mcp_tool(LLM_LOCAL_MCP_URL, 'list_models', {}))
+        models = listing.get('models') if isinstance(listing, dict) else listing
+        entry = next((m for m in models or [] if isinstance(m, dict) and m.get('name') == MODEL_NAME_LOCAL_OPTION), {})
+    except Exception as ex:
+        logger.warning(f'PDF OCR: could not list the installed local models ({type(ex).__name__}: {ex}); '
+                       f'using {MODEL_NAME_LOCAL_OCR}')
+        return MODEL_NAME_LOCAL_OCR
+    if 'vision' in entry.get('capabilities', []) and 'vision' in (entry.get('tested_capabilities') or {}).get('passed', []):
+        logger.info(f'PDF OCR: {MODEL_NAME_LOCAL_OPTION} is loaded and its vision capability is tested, so OCR uses '
+                    f'it instead of {MODEL_NAME_LOCAL_OCR}')
+        return MODEL_NAME_LOCAL_OPTION
+    logger.info(f'PDF OCR: {MODEL_NAME_LOCAL_OPTION} is loaded but not a tested vision model; '
+                f'using {MODEL_NAME_LOCAL_OCR}')
+    return MODEL_NAME_LOCAL_OCR
+
+
+async def _chat(messages: list[dict], purpose_slug: str, what: str, *, num_ctx: int, model: str, **extra) -> str:
     args = {
-        'model': MODEL_NAME_LOCAL_OCR, 'messages': messages, 'temperature': PDF_OCR_TEMPERATURE,
+        'model': model, 'messages': messages, 'temperature': PDF_OCR_TEMPERATURE,
         'think': False, 'num_ctx': num_ctx, 'service_name': LLM_LOCAL_SERVICE_NAME, 'purpose_slug': purpose_slug,
         **extra,
     }
     try:
         raw = await call_mcp_tool(LLM_LOCAL_MCP_URL, 'chat', args, timeout_seconds=LLM_MCP_CALL_TIMEOUT_SECONDS)
     except Exception as ex:
-        raise RuntimeError(f'{what}: local chat at {LLM_LOCAL_MCP_URL} failed (model={MODEL_NAME_LOCAL_OCR}, '
+        raise RuntimeError(f'{what}: local chat at {LLM_LOCAL_MCP_URL} failed (model={model}, '
                            f'num_ctx={num_ctx}): {type(ex).__name__}: {ex}') from ex
     return _chat_content(raw, what)
 
@@ -140,16 +175,17 @@ async def ocr_pdf_pages(pdf: Path) -> list[str]:
     if page_count > len(images):
         logger.warning(f'PDF OCR: {pdf.name} has {page_count} pages; only the first {len(images)} are '
                        f'transcribed (PDF_OCR_MAX_PAGES) and {page_count - len(images)} are left unread')
+    model = await ocr_model_name()
     pages = []
     for number, image in enumerate(images, start=1):
         what = f'PDF OCR of {pdf.name} page {number}/{page_count}'
         pages.append((await _chat([{'role': 'user', 'content': OCR_PROMPT, 'images': [image]}],
-                                  LLM_LOCAL_PURPOSE_PDF_OCR, what, num_ctx=PDF_OCR_NUM_CTX)).strip())
+                                  LLM_LOCAL_PURPOSE_PDF_OCR, what, num_ctx=PDF_OCR_NUM_CTX, model=model)).strip())
     cache = cache_io.load(PDF_OCR_CACHE_PATH, 'PDF OCR cache')
-    cache[file_hash_sha256(pdf)] = {'file': pdf.name, 'model': MODEL_NAME_LOCAL_OCR,
+    cache[file_hash_sha256(pdf)] = {'file': pdf.name, 'model': model,
                                     'pages_total': page_count, 'pages': pages}
     cache_io.save(PDF_OCR_CACHE_PATH, cache, 'PDF OCR cache')
-    logger.info(f'PDF OCR: {pdf.name} transcribed by {MODEL_NAME_LOCAL_OCR}: {len(pages)} page(s), '
+    logger.info(f'PDF OCR: {pdf.name} transcribed by {model}: {len(pages)} page(s), '
                 f'{sum(map(len, pages))} chars')
     return pages
 
@@ -163,7 +199,8 @@ async def categorize_locally(text: str, filename: str) -> str | None:
                                     minimum_tokens=PDF_OCR_NUM_CTX)
     content = await _chat([{'role': 'system', 'content': CATEGORIZE_SYSTEM},
                            {'role': 'user', 'content': user_content}],
-                          LLM_LOCAL_PURPOSE_PDF_CATEGORIZE, what, num_ctx=num_ctx, output_format=CATEGORIZE_SCHEMA)
+                          LLM_LOCAL_PURPOSE_PDF_CATEGORIZE, what, num_ctx=num_ctx,
+                          model=await ocr_model_name(), output_format=CATEGORIZE_SCHEMA)
     try:
         answer = json.loads(content)
     except ValueError as ex:

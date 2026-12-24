@@ -87,9 +87,16 @@ def test_the_startup_log_names_each_task_and_what_was_switched(caplog):
         model_roles.log_model_roles()
     text = caplog.text
     assert 'switched: rating' in text
-    assert 'rating' in text and f'{LOCAL} (' in text and '(switched)' in text
+    assert 'remote option: ' in text and 'local option: ' in text
+    assert f'{LOCAL} (' in text
     assert 'no local option' in text and 'fallbacks:' in text
-    assert config_module.LOCAL_MODEL_DESCRIPTIONS[LOCAL] in text
+    lines = {line.strip().split()[0]: line for line in text.splitlines() if line.startswith('  ') and ' — ' in line}
+    assert all(config_module.LOCAL_MODEL_DESCRIPTIONS[LOCAL] not in line for line in lines.values()), \
+        'the local option is described once, in the header'
+    assert 'local' in lines['rating'] and '(switched)' in lines['rating']
+    assert LOCAL not in lines['rating'], 'a shared option is named in the header, not on the task line'
+    assert config_module.MODEL_NAME_SINGLE_TURN not in lines['query'], 'the shared option is not repeated'
+    assert 'Exa server tool via OpenRouter' in lines['page_fetch']
 
 
 async def test_chat_openrouter_sends_a_local_model_to_the_local_server(monkeypatch):
