@@ -31,6 +31,8 @@ def _reply(value: str, quotes: list[str], basis: str | None = None) -> str:
     reply = {'quotes': quotes, 'reason': 'because the page says so', 'value': value}
     if basis is not None:
         reply['basis'] = basis
+    if value in (*gate_fields.RESIDENCY_SCOPES, gate_fields.NOT_KNOWN['residency_scope'], 'everywhere'):
+        reply['confidence'] = 4
     return json.dumps(reply)
 
 
@@ -176,7 +178,7 @@ async def test_a_stated_value_without_any_quote_is_rejected(monkeypatch, countri
 async def test_a_malformed_reply_is_asked_again(monkeypatch, countries, caplog):
     replies = _hybrid_replies()
     # GLM's shape on 2026-10-30: the reason's opening quote missing.
-    replies['residency_scope'].insert(0, '{"quotes": ["Hybrid"], "reason": The job is hybrid, "value": "city_only"}')
+    replies['residency_scope'].insert(0, '{"quotes": ["Hybrid"], "reason": The job is hybrid, "value": "city_only", "confidence": 4}')
     _fake_chat(monkeypatch, replies)
     extract = {}
     answers = await gate_fields.ask_gate_fields({}, extract, _page(), {})
@@ -287,3 +289,25 @@ async def test_a_failed_workplace_call_keeps_the_extractor_value(monkeypatch, co
     await gate_fields.ask_gate_fields({}, extract, _page(), {})
     assert extract['workplace_type'] == 'onsite'
     assert 'workplace_type' not in extract['gate_quotes'], 'the extractor quote is then the one to show'
+
+
+async def test_residency_scope_carries_a_confidence_and_what_the_call_cost(monkeypatch, countries):
+    replies = _hybrid_replies()
+    replies['residency_scope'].insert(0, _reply('everywhere', ['Hybrid']))   # refused, paid for, asked again
+    _fake_chat(monkeypatch, replies)
+    answers = await gate_fields.ask_gate_fields({}, {}, _page(), {})
+    answer = answers['residency_scope']
+    assert (answer.confidence, answer.model) == (4, 'm')
+    assert answer.cost_usd == pytest.approx(0.002)
+    assert answers['relocation'].confidence is None
+
+
+def test_residency_confidence_is_required_and_bounded():
+    schema = gate_fields.output_schema('residency_scope')
+    assert 'confidence' in schema['required']
+    assert schema['properties']['confidence']['enum'] == [1, 2, 3, 4, 5]
+    assert list(schema['properties'])[-1] == 'confidence', 'after the value it rates'
+
+
+def test_provinces_of_one_country_are_defined_as_that_country():
+    assert 'anywhere in Ontario, BC or Alberta' in gate_fields.DEFINITIONS['residency_scope']

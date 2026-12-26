@@ -22,6 +22,7 @@ from agentic_job_search import (
     evidence,
     extract_openrouter,
     fx,
+    gate_fields,
     job_path,
     job_trace,
     linkedin_page,
@@ -8084,17 +8085,56 @@ def test_residency_scope_extractor_country_only_wins_over_a_silent_fallback():
     assert agent.derive_residency_scope(extract) == 'country_only'
 
 
-def test_residency_scope_fallback_country_only_wins_over_an_extractor_area_wide():
-    """The union direction: a restrictive finding from EITHER source sticks.
+@pytest.mark.parametrize('text', [
+    'You can be based anywhere in the UK, Europe, or the Americas.',      # Mimica 4504895445
+    'Remote, anywhere in Canada or the United States.',                   # StackAdapt 4505446105
+    'Remote within the US or Canada.',                                    # Samsara 4497263372
+    'Work remotely from anywhere within your country of employment.',     # CoachHub 4480362410
+    'You must be based in Eastern or Central Standard time.',             # Darktrace 4501817109
+])
+def test_a_model_area_wide_stands_over_a_regex_that_matched_part_of_the_sentence(text):
+    '''Until 2026-12-26 a regex `country_only` overrode the model: 12 times over 318 postings, 10 wrongly.'''
+    extract = _make_extract(location='Ireland (Remote)', residency_scope='area_wide', description=text)
+    assert agent.residency_scope_by_regex(extract)[0] == 'country_only', 'the regex still misreads it'
+    assert agent.derive_residency_scope(extract) == 'area_wide'
 
-    The opposite of the `is_agency` rule, deliberately: there the extractor's negative judgement
-    wins, because being wrong only loses a warning. Here being wrong disables a gate.
-    """
-    extract = _make_extract(
-        location='Poland (Remote within country)', residency_scope='area_wide',
-        description=_NEUTRAL_DESCRIPTION,
-    )
-    assert agent.derive_residency_scope(extract) == 'country_only'
+
+def _residency_answer(value: str, **fields) -> gate_fields.Answer:
+    return gate_fields.Answer('residency_scope', raw_value=value or gate_fields.NOT_KNOWN['residency_scope'],
+                              **{'value': value, 'quotes': ['q'], 'reason': 'why', 'confidence': 4, **fields})
+
+
+@pytest.mark.parametrize(('answer', 'expected'), [
+    (_residency_answer(''), ''),                                   # "the page does not say" is an answer
+    (_residency_answer('', rejected=True), 'country_only'),        # quote not on the page: nobody answered
+    (_residency_answer('', error='RuntimeError: down'), 'country_only'),
+])
+def test_the_regex_decides_only_when_no_model_answered(answer, expected):
+    extract = _make_extract(location='Poland (Remote within Poland)', residency_scope='', description=_NEUTRAL_DESCRIPTION)
+    agent.record_residency_fallback(_make_candidate(), extract, answer)
+    assert agent.derive_residency_scope(extract) == expected
+
+
+def test_the_residency_fallback_record_holds_what_a_later_analysis_needs(monkeypatch, caplog):
+    steps = []
+    monkeypatch.setattr(agent.job_trace, 'record', lambda kind, **data: steps.append((kind, data)))
+    extract = _make_extract(location='Canada (Remote)', residency_scope='area_wide',
+                            description='Remote, anywhere in Canada or the United States.')
+    with caplog.at_level(logging.INFO, logger='agentic_job_search.agent'):
+        agent.record_residency_fallback(
+            _make_candidate(), extract, _residency_answer('area_wide', model='m', cost_usd=0.0003, seconds=1.5))
+    [(kind, record)] = steps
+    assert kind == 'llm_fallback'
+    assert record.items() >= {
+        'marker': 'LLM_FALLBACK', 'question': 'residency_scope', 'answer': 'area_wide', 'quotes': ['q'],
+        'reason': 'why', 'confidence': 4, 'model': 'm', 'cost_usd': 0.0003, 'seconds': 1.5, 'disagrees': True,
+        'deterministic_reading': 'country_only'}.items()
+    assert 'anywhere in C' in record['deterministic_match']
+    assert "LLM_FALLBACK residency_scope: linkedin:123: model 'area_wide' (confidence 4) stands" in caplog.text
+
+    caplog.clear()
+    agent.record_residency_fallback(_make_candidate(), _make_extract(), None)   # Ask Gate Fields did not run
+    assert len(steps) == 1
 
 
 def test_residency_scope_extractor_area_wide_wins_over_a_silent_fallback():

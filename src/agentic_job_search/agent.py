@@ -185,7 +185,7 @@ from agentic_job_search.extract_openrouter import (
     extract_from_args,
     extract_job_page_openrouter,
 )
-from agentic_job_search.gate_fields import ask_gate_fields
+from agentic_job_search.gate_fields import Answer, ask_gate_fields
 from agentic_job_search.job_page_prefetch import JobPagePrefetcher
 from agentic_job_search.job_reference import (
     JOB_REFERENCE_DEFAULT_SITE,
@@ -3267,12 +3267,16 @@ _COUNTRY_ONLY_RE = re.compile(
 _UNBOUNDED_ANYWHERE_RE = re.compile(r'anywhere\W*$', re.IGNORECASE)
 
 
-def _area_wide_in_text(text: str) -> bool:
-    '''Whether the posting's text offers an area wider than one country (_AREA_WIDE_RE), not
-    counting a bare "work from anywhere" (_UNBOUNDED_ANYWHERE_RE).'''
-    return any(not _UNBOUNDED_ANYWHERE_RE.search(found.group(0)) for found in _AREA_WIDE_RE.finditer(text))
+def _area_wide_in_text(text: str) -> re.Match | None:
+    '''The first place the posting's text offers an area wider than one country (_AREA_WIDE_RE), not
+    counting a bare "work from anywhere" (_UNBOUNDED_ANYWHERE_RE); None for none.'''
+    return next((found for found in _AREA_WIDE_RE.finditer(text)
+                 if not _UNBOUNDED_ANYWHERE_RE.search(found.group(0))), None)
+
 
 RESIDENCY_SCOPES = ('country_only', 'area_wide')
+# Marks a question a model answered because no deterministic step could, in the log and the Job Trace.
+LLM_FALLBACK_MARKER = 'LLM_FALLBACK'
 
 
 def regex_source_text(extract: dict) -> str:
@@ -3289,6 +3293,21 @@ def regex_source_text(extract: dict) -> str:
     return str(extract.get('description') or '')
 
 
+def residency_scope_by_regex(extract: dict) -> tuple[str, str]:
+    """The residency scope the regexes read, and the words they matched; ('', '') for none.
+
+    A guess from a partial match, so it is used only when no model answered. `country_only` is tested
+    first: a wrong `area_wide` switches the geographic gate off without a trace.
+    """
+    fields = f"{extract.get('location', '')}\n{extract.get('relocation', '')}"
+    text = regex_source_text(extract)
+    if found := _COUNTRY_ONLY_RE.search(f'{fields}\n{text}'):
+        return 'country_only', found.group(0)
+    if found := _AREA_WIDE_RE.search(fields) or _area_wide_in_text(text):
+        return 'area_wide', found.group(0)
+    return '', ''
+
+
 def derive_residency_scope(extract: dict) -> str:
     """'country_only' | 'area_wide' | '' -- where the posting says the holder must actually LIVE.
 
@@ -3296,30 +3315,44 @@ def derive_residency_scope(extract: dict) -> str:
     live anywhere in the EU; "Romania (Remote within country)" does not. The geographic gate needs
     the second fact, and only the JD can supply it.
 
-    Precedence is deliberately asymmetric, and the asymmetry is the OPPOSITE of `is_agency`'s
-    (where the extractor's False is a judgement that wins): a `country_only` finding from EITHER
-    the extractor or the text sticks, and it is checked before the area patterns. A wrong
-    `area_wide` silently switches the geographic gate off for that job -- the exact failure this
-    field exists to close -- while a wrong `country_only` surfaces as a rejection with a stated
-    reason in the audit log and the run funnel. The union direction is the point: a restrictive
-    finding from either source sticks, because only the permissive value can silently switch a gate
-    off.
-
-    The regexes are a fallback for when the extractor leaves the field unset; they carry the load
-    only until the field is populated, which is why the patterns are anchored on a concrete
-    non-area object rather than trying to parse the sentence.
+    A model's answer stands, "the page does not say" included (2026-12-26). It carries quotes code
+    found in the page. Until then a regex `country_only` overrode it, and over 318 retained postings
+    it did so 12 times, 10 of them wrongly: it matched "anywhere in Canada" and ignored "or the
+    United States". The regexes decide only when no model answered: every call failed, or its quotes
+    were not on the page, and the extractor left the field empty.
     """
     explicit = str(extract.get('residency_scope') or '').strip().lower()
-    if explicit not in RESIDENCY_SCOPES:
-        explicit = ''
+    if explicit in RESIDENCY_SCOPES:
+        return explicit
+    if extract.get('residency_scope_answered'):
+        return ''
+    return residency_scope_by_regex(extract)[0]
 
-    fields = f"{extract.get('location', '')}\n{extract.get('relocation', '')}"
-    haystack = f'{fields}\n{regex_source_text(extract)}'
-    if explicit == 'country_only' or _COUNTRY_ONLY_RE.search(haystack):
-        return 'country_only'
-    if explicit == 'area_wide' or _AREA_WIDE_RE.search(fields) or _area_wide_in_text(regex_source_text(extract)):
-        return 'area_wide'
-    return ''
+
+def record_residency_fallback(candidate: dict, extract: dict, answer: Answer | None) -> None:
+    """The `llm_fallback` record of the residency question (CLAUDE.md, "deterministic first, LLM when it
+    fails"): the model's answer beside what the regexes read, for a later search for a strict step.
+
+    There is no strict step before the model: on 318 retained postings no residency statement was
+    complete on its own, and only 3 said nothing at all about place (2026-12-26). Call it after Ask
+    Gate Fields and before derive_residency_scope, whose `residency_scope_answered` it sets.
+    """
+    if answer is None:
+        return
+    extract['residency_scope_answered'] = not (answer.error or answer.rejected)
+    reading, matched = residency_scope_by_regex(extract)
+    disagrees = extract['residency_scope_answered'] and bool(reading) and reading != answer.value
+    job_trace.record(
+        'llm_fallback', marker=LLM_FALLBACK_MARKER, question='residency_scope',
+        input={'location': extract.get('location', ''), 'relocation': extract.get('relocation', '')},
+        deterministic_failure='no strict step exists; the regex reading is a partial match',
+        deterministic_reading=reading, deterministic_match=matched, disagrees=disagrees,
+        answer=answer.raw_value, value=answer.value, quotes=answer.quotes, reason=answer.reason,
+        confidence=answer.confidence, rejected=answer.rejected, error=answer.error,
+        model=answer.model, cost_usd=answer.cost_usd, seconds=answer.seconds)
+    if disagrees:
+        logger.info(f'{LLM_FALLBACK_MARKER} residency_scope: {candidate_reference(candidate)}: model '
+                    f'{answer.raw_value!r} (confidence {answer.confidence}) stands; the regex read {reading!r} from {matched!r}')
 
 
 def derive_workplace_type(extract: dict) -> str:
@@ -5902,8 +5935,9 @@ async def _evaluate_candidates(
                                                     if k not in ('page_text', 'page_plain_text')})
                 # The fields the gates read, asked one at a time: steadier than in the one extract call.
                 if page is not None:
-                    await ask_gate_fields(candidate, extract, page, stage_stats['extraction'])
+                    gate_answers = await ask_gate_fields(candidate, extract, page, stage_stats['extraction'])
                     correct_location_workplace(extract)
+                    record_residency_fallback(candidate, extract, gate_answers.get('residency_scope'))
             if extract is None and browser is not None and await browser.confirm_dead():
                 index -= 1   # the browser, not the page, failed: retry this job after the restart
                 continue

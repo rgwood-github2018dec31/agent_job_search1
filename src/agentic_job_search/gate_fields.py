@@ -22,6 +22,7 @@ verified value.
 import asyncio
 import json
 import logging
+import time
 from dataclasses import asdict, dataclass, field
 
 from agentic_job_search import evidence, job_trace
@@ -49,6 +50,7 @@ NOT_KNOWN = {
 RESIDENCY_SCOPES = ['city_only', 'country_only', 'area_wide']
 REMOTE_OCCASIONAL_MEETINGS = 'remote_occasional_meetings'
 WORKPLACE_TYPES = ['remote', REMOTE_OCCASIONAL_MEETINGS, 'hybrid', 'onsite']
+CONFIDENCE_LEVELS = [1, 2, 3, 4, 5]   # 5 = most confident: the model's own estimate, which gates nothing
 # The closed vocabulary of each field that has one, besides its NOT_KNOWN value.
 FIELD_VALUES = {'residency_scope': RESIDENCY_SCOPES, 'workplace_type': WORKPLACE_TYPES}
 # Why relocation has its value; code reads it (map_relocation). The numbers are the definition's rules.
@@ -83,7 +85,8 @@ DEFINITIONS = {
         'the posting says the holder must live in one country ("Remote within country", "must be based in '
         'Germany", "Canada-based position"); a remote job whose page merely names one place does not say this, '
         'and neither does a country it leaves to the holder ("from anywhere within your country of residence", '
-        '"from your home country"), which names no country. '
+        '"from your home country"), which names no country. Several provinces, states or cities of one country '
+        'are still that one country ("anywhere in Ontario, BC or Alberta"). '
         '"area_wide" if any country of a multi-country area or list will do ("remote anywhere in the EU", "any '
         'EMEA country", "Canada, United Kingdom"), or anywhere in the world; also when a remote job\'s only '
         'stated limit on where the holder lives is a time-zone overlap, required or preferred ("strong overlap '
@@ -117,6 +120,8 @@ def output_schema(field_name: str) -> dict:
                   'value': value}
     if field_name == 'relocation':
         properties['basis'] = {'type': 'string', 'enum': [*RELOCATION_BASES, '']}
+    if field_name == 'residency_scope':
+        properties['confidence'] = {'type': 'integer', 'enum': CONFIDENCE_LEVELS}
     return {'type': 'object', 'properties': properties, 'required': list(properties)}
 
 
@@ -133,6 +138,9 @@ ANSWER_PARTS = ('"quotes" is a list of the passages of the page that give the va
                 '[] when nothing on the page states it; "reason" is one sentence on why those passages and the header '
                 'facts give the value; "value" is the field\'s value, never "".')
 
+CONFIDENCE_PART = ('"confidence" is how sure you are that the value is right, from 1 (a guess) to 5 (the page says it '
+                   'outright).')
+
 
 def _question_head(page_text: str, facts: str, field_name: str) -> str:
     return (f'--- PAGE ---\n{page_text}\n--- END PAGE ---\n\n{facts}\n\n{READING_RULES}\n\n'
@@ -141,10 +149,12 @@ def _question_head(page_text: str, facts: str, field_name: str) -> str:
 
 def answer_request(field_name: str, as_tool: bool) -> str:
     '''The question's last paragraph: how to answer, by calling TOOL_NAME or as a JSON object in text.'''
-    keys = '"quotes", "reason", "value"' + (', "basis"' if field_name == 'relocation' else '')
+    extra_key = {'relocation': ', "basis"', 'residency_scope': ', "confidence"'}.get(field_name, '')
+    keys = '"quotes", "reason", "value"' + extra_key
+    parts = ANSWER_PARTS + (' ' + CONFIDENCE_PART if field_name == 'residency_scope' else '')
     if as_tool:
-        return f'Answer by calling {TOOL_NAME} with {keys}, in this order. {ANSWER_PARTS}'
-    return f'Reply with only a JSON object with these keys, in this order: {keys}. {ANSWER_PARTS}'
+        return f'Answer by calling {TOOL_NAME} with {keys}, in this order. {parts}'
+    return f'Reply with only a JSON object with these keys, in this order: {keys}. {parts}'
 
 
 def question(page_text: str, facts: str, field_name: str) -> str:
@@ -171,6 +181,10 @@ class Answer:
     value: str = ''          # what the gates read
     attempt: int = 0
     error: str = ''          # set when every attempt failed; the extractor's value stands
+    confidence: int | None = None   # CONFIDENCE_LEVELS; residency_scope only
+    model: str = ''
+    cost_usd: float = 0.0    # every attempt, the unusable ones included
+    seconds: float = 0.0
 
 
 def parse_answer(field_name: str, content: str) -> Answer:
@@ -196,13 +210,15 @@ def answer_from(field_name: str, reply: dict) -> Answer:
     if field_name == 'relocation' and basis not in [*RELOCATION_BASES, '']:
         raise ValueError(f'basis {basis!r} is not one of {RELOCATION_BASES}')
     return Answer(field_name, raw_value=raw_value, basis=basis, reason=str(reply['reason']).strip(),
-                  quotes=[str(q) for q in quotes if str(q).strip()])
+                  quotes=[str(q) for q in quotes if str(q).strip()], confidence=reply.get('confidence'))
 
 
 async def ask_field(field_name: str, page_text: str, facts: str, stage_stats: dict) -> Answer:
     '''One field from MODEL_NAME_GATE_FIELDS, asked again on a failed or malformed reply. Raises when every
     attempt failed, with each failure's reason.'''
     failures = []
+    started = time.monotonic()
+    cost_usd = 0.0
     for attempt in range(1, GATE_FIELDS_ATTEMPTS + 1):
         try:
             arguments, reply = await chat_openrouter_tool(
@@ -210,18 +226,23 @@ async def ask_field(field_name: str, page_text: str, facts: str, stage_stats: di
                 system=SYSTEM, model=model_for('gate_fields'), temperature=GATE_FIELDS_TEMPERATURE)
         except UnusableToolCallError as ex:   # already names the call, its metadata and its arguments
             stage_stats['cost'] = stage_stats.get('cost', 0.0) + ex.cost_usd
+            cost_usd += ex.cost_usd
             failures.append(f'attempt {attempt}: unusable reply ({ex})')
             continue
         except Exception as ex:
             failures.append(f'attempt {attempt}: {type(ex).__name__}: {ex}')
             continue
         stage_stats['cost'] = stage_stats.get('cost', 0.0) + reply.cost_usd
+        cost_usd += reply.cost_usd
+        if reply.confidence is not None:   # shadow mode cuts `confidence` from the arguments
+            arguments.setdefault('confidence', reply.confidence)
         try:
             answer = answer_from(field_name, arguments)
         except ValueError as ex:
             failures.append(f'attempt {attempt}: unusable reply ({ex}; {reply.describe()}): {arguments!r}')
             continue
         answer.attempt = attempt
+        answer.model, answer.cost_usd, answer.seconds = reply.model, cost_usd, round(time.monotonic() - started, 2)
         if attempt > 1:
             logger.warning(f'Ask Gate Fields: {field_name} answered on attempt {attempt} after {failures}')
         return answer

@@ -48,7 +48,7 @@ EVIDENCE_NODES = {'extract': 'extract', 'posting_age': 'extract', 'location_clas
 # The node of every other step kind. `outcome` is not placed: it says where the job left.
 STEP_KIND_NODES = {
     'origin': 'queued', 'web_fetch': 'page', 'page_read': 'page', 'extract': 'extract',
-    'page_copy_stale': 'extract', 'posting_age': 'extract', 'gate_fields': 'gate', 'classified': 'classify',
+    'page_copy_stale': 'extract', 'posting_age': 'extract', 'gate_fields': 'gate', 'llm_fallback': 'gate', 'classified': 'classify',
     'role_languages_estimate': 'classify',
     'rating_inputs': 'rate', 'rating': 'rate', 'saved': 'save', 'notification': 'notify',
     'organization_search': 'applied_domain', 'web_search': 'applied_domain',
@@ -171,6 +171,9 @@ def step_note(step: dict) -> str | None:
         answers = step.get('answers') or {}
         return '; '.join(f"{f}={a.get('value', a.get('raw_value')) if isinstance(a, dict) else a!r}"
                          for f, a in answers.items())
+    if kind == 'llm_fallback':
+        return (f"{step.get('question')}={step.get('answer')!r}, confidence {step.get('confidence')}, "
+                f"regex {step.get('deterministic_reading')!r}")
     if kind == 'role_languages_estimate':
         return f"team languages {step.get('status')}: {step.get('languages') or step.get('error') or 'none'}"
     if kind == 'classified':
