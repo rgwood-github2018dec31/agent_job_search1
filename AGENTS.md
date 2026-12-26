@@ -187,7 +187,7 @@ src/agentic_job_search/
   evidence.py                     # Verify Source Reference: a prediction stands only on a citation found in its input
   pdf_ocr.py                      # OCR Scanned PDF: a PDF with no text layer is rendered and read by a local vision model, labelled locally
   posting_age.py                  # Read Posting Age: a cited model quote of the header's age when the strict regex is unsure
-  gate_fields.py                  # Ask Gate Fields: relocation, residency_scope, language_requirement asked one per call, cited
+  gate_fields.py                  # Ask Gate Fields: relocation, residency_scope, language_requirement, workplace_type asked one per call, cited
   location_model.py               # Job Location (options, working/employment locations) and its eligibility decision; replay only until wired in
   job_reference.py                # Job Reference: how a log line names a job, `linkedin:<id>[,<id>...]`
   job_trace.py                    # Job Trace: every step of one Stage 2 job, recorded via a ContextVar

@@ -908,7 +908,8 @@ the notification header, so a bullet would only repeat it. Being posted by an ag
 Three more facts are detected deterministically and added for you. Factor each into the rating, but do not write a warning bullet that only restates it —
 repeating it just duplicates the bullet in different words:
 - **Workplace:** do not write a bullet stating that the role is hybrid or on-site, or whether its location is one you would commute to. Travel, or occasional
-on-site customer work, is a different concern: do warn about that.
+on-site customer work, is a different concern: do warn about that, unless the bullet would only restate
+meetings already quoted on the `Workplace evidence:` line.
 - **Contract:** do not write a bullet that only restates that the role is a contract, freelance, temporary or fixed-term position. You may still warn about
 contractor-style terms the posting does not label as a contract.
 - **Salary:** the structure of the pay figure is added for you — "No salary listed" when there is none, and a "Partial salary" line when the posting states
@@ -3350,6 +3351,28 @@ def derive_workplace_type(extract: dict) -> str:
     return ''
 
 
+_LOCATION_HYBRID_WORD_RE = re.compile(r'\bremote\s*/\s*hybrid\b|\bhybrid\s*/\s*remote\b|\bhybrid\b', re.IGNORECASE)
+
+
+def correct_location_workplace(extract: dict) -> None:
+    '''Say Remote in `location`, in place, where the extractor wrote Hybrid and Ask Gate Fields then said remote.
+
+    The extractor puts the workplace type into `location` ("Belgium (Hybrid)"); left there, the rater and
+    the notification would contradict the workplace type the gates read (Alan 4495565319, 2026-12-24).
+    '''
+    location = str(extract.get('location') or '')
+    if extract.get('workplace_type') == 'remote' and _LOCATION_HYBRID_WORD_RE.search(location):
+        extract['location'] = _LOCATION_HYBRID_WORD_RE.sub('Remote', location)
+
+
+def workplace_quotes(extract: dict) -> object:
+    '''The passages the workplace type stands on: Ask Gate Fields' when it answered, else the extractor's.'''
+    gate_quotes = extract.get('gate_quotes') or {}
+    if 'workplace_type' in gate_quotes:
+        return gate_quotes['workplace_type']
+    return (extract.get('quotes') or {}).get('workplace_type')
+
+
 _PHD_RE = re.compile(r'\bph\.?\s?d\.?\b|\bdoctorates?\b|\bdoctoral\s+degree\b', re.IGNORECASE)
 _MASTERS_RE = re.compile(
     r"\bmasters?'?s?\s+degree\b|\bmaster's\b|\bmasters\b|\bm\.?sc\.?\b"
@@ -3765,6 +3788,8 @@ def format_extract_text(candidate: dict, extract: dict) -> str:
         *([f'LinkedIn-listed location: {listed}']
           if (listed := extract.get('listed_location')) and listed != extract['location'] else []),
         *([f'Workplace: {workplace_type}'] if workplace_type else []),
+        *([f'Workplace evidence: {quoted}'] if workplace_type and (quoted := quoted_passages(workplace_quotes(extract)))
+          else []),
         *([f"Employment type: {extract['employment_type']}"] if extract.get('employment_type') else []),
         f"Posted: {extract['date_posted'] or candidate['date_posted']}",
         f"URL: {candidate['url']}",
@@ -3934,7 +3959,9 @@ async def apply_hard_rules(candidate: dict, extract: dict) -> str | None:
     # NOT a residency requirement — "Germany (Remote)" means the role sits in Germany and you could
     # live anywhere in the EU — so the two are judged apart, on different fields.
     location_inputs = {'location': extract.get('location', ''), 'residency_scope': extract.get('residency_scope', ''),
-                       'place_names': extract.get('place_names') or []}
+                       'place_names': extract.get('place_names') or [], 'relocation': extract.get('relocation', ''),
+                       'workplace_type': derive_workplace_type(extract), 'workplace_quotes': workplace_quotes(extract) or [],
+                       'workplace_reason': (extract.get('gate_reasons') or {}).get('workplace_type', '')}
     if region := await location_rejection_reason(extract):
         return fired('location', f'located in an excluded region: {region}', **location_inputs)
     passed('location', **location_inputs)
@@ -4520,11 +4547,43 @@ async def location_rejection_reason(extract: dict) -> str:
     spare = residency_spare(extract)
     reason = await rejected_location(extract.get('location', ''), residency_spare=spare,
                                      team_speaks_user_language=team_speaks_user_language(extract))
-    if not reason or spare != 'none' or derive_residency_scope(extract) != 'country_only':
+    if not reason or spare != 'none':
         return reason
-    # No 'relocation required' and no 'language' in this suffix: _hard_rule_category is an ordered
-    # substring dispatcher and either phrase would misbucket the funnel counter.
-    return f'{reason} — residency pinned to the anchor country'
+    scope = derive_residency_scope(extract)
+    # A posting that lists several places is judged on all of them, not on the one LinkedIn shows: a job
+    # listed in Belgium and open to "France, Belgium or Spain" can be done from Spain (Alan, 2026-12-24).
+    relocation = str(extract.get('relocation') or '').strip()
+    if scope == 'area_wide' and relocation and not await rejected_location(relocation):
+        logger.info(f"Location gate: {extract.get('company')} — {extract.get('title')}: the listed place is excluded "
+                    f'({reason}), but the posting also accepts {relocation!r}; kept')
+        return ''
+    # No 'relocation required' and no 'language' in these suffixes: _hard_rule_category is an ordered
+    # substring dispatcher and either phrase would misbucket the funnel counter. No quote either: the
+    # reason also names the saved file. location_rejection_evidence() carries the quotes.
+    workplace_type = derive_workplace_type(extract)
+    decided_by = [workplace_type] if workplace_type in {'hybrid', 'onsite'} else []
+    if scope == 'country_only':
+        decided_by.append('residency pinned to the anchor country')
+    return f"{reason} — {'; '.join(decided_by)}" if decided_by else reason
+
+
+def location_rejection_evidence(extract: dict) -> list[str]:
+    '''What a location or relocation rejection stood on: each deciding field's value, the posting's words
+    and the model's reason, for the run log and the saved job (NFR Observability, 2026-12-26).'''
+    gate_quotes = extract.get('gate_quotes') or {}
+    gate_reasons = extract.get('gate_reasons') or {}
+    extract_quotes = extract.get('quotes') or {}
+    lines = []
+    for label, field_name, value, quotes in (
+        ('Workplace decided', 'workplace_type', derive_workplace_type(extract), workplace_quotes(extract)),
+        ('Residency scope decided', 'residency_scope', derive_residency_scope(extract),
+         gate_quotes.get('residency_scope') or extract_quotes.get('residency_scope')),
+        ('Places accepted', 'relocation', str(extract.get('relocation') or ''),
+         gate_quotes.get('relocation') or extract_quotes.get('relocation')),
+    ):
+        why = ' — '.join(part for part in (quoted_passages(quotes), gate_reasons.get(field_name, '')) if part)
+        lines.append(f"{label}: {value or 'not stated'}" + (f' — {why}' if why else ''))
+    return lines
 
 
 async def location_gate_needs_team_language(extract: dict) -> bool:
@@ -4773,6 +4832,10 @@ def build_deterministic_warnings(candidate: dict, extract: dict) -> list[str]:
         if not commute_location_is_acceptable(extract.get('location', ''), extract.get('place_names') or ()):
             warning += ' (not somewhere you would commute)'
         warnings.append(warning)
+    # Meetings once a month or less often do not make a job hybrid (the user's rule, 2026-12-26), but they
+    # are travel, so the posting's words are shown.
+    elif meetings := ' '.join(str(extract.get('occasional_meetings_quote') or '').split()):
+        warnings.append(f'Occasional in-person meetings — the posting: "{meetings}"')
 
     if lag := extract.get('page_copy_lag_days'):
         warnings.append(f'Page read from a copy about {lag} days old — the posting may have closed since; '
@@ -5560,6 +5623,11 @@ def format_extract_signal_lines(candidate: dict, extract: dict, raw_residency_sc
             steps.append(derived_residency_scope or '(none)')
         lines.append(f'Residency scope: {reference}: ' + quote_then_value(residency_quotes, *steps))
 
+    # With no quote it came from the badge or the location, which the line above shows.
+    if quoted_passages(workplace_quotes(extract)):
+        lines.append(f'Workplace: {reference}: '
+                     + quote_then_value(workplace_quotes(extract), derive_workplace_type(extract) or '(none)'))
+
     salary_facts = extract['salary_facts']
     if extract.get('salary') or salary_facts['kind'] != SALARY_KIND_ABSENT:
         sources = [str(salary_facts['source'])]
@@ -5573,6 +5641,10 @@ def format_extract_signal_lines(candidate: dict, extract: dict, raw_residency_sc
                   f"({', '.join(sources)})")
         lines.append(f'Salary: {reference}: ' + quote_then_value(extract.get('salary'), mapped))
     return lines
+
+
+# The rejections location_rejection_evidence() explains.
+LOCATION_REJECTION_CATEGORIES = frozenset({'hard_ruled_location', 'hard_ruled_relocation'})
 
 
 def _hard_rule_category(reason: str) -> str:
@@ -5831,6 +5903,7 @@ async def _evaluate_candidates(
                 # The fields the gates read, asked one at a time: steadier than in the one extract call.
                 if page is not None:
                     await ask_gate_fields(candidate, extract, page, stage_stats['extraction'])
+                    correct_location_workplace(extract)
             if extract is None and browser is not None and await browser.confirm_dead():
                 index -= 1   # the browser, not the page, failed: retry this job after the restart
                 continue
@@ -5878,12 +5951,19 @@ async def _evaluate_candidates(
 
             hard_rule_reason = await apply_hard_rules(candidate, extract)
             if hard_rule_reason:
-                bump(_hard_rule_category(hard_rule_reason))
+                rejection_category = _hard_rule_category(hard_rule_reason)
+                bump(rejection_category)
+                rejection_evidence = (location_rejection_evidence(extract)
+                                      if rejection_category in LOCATION_REJECTION_CATEGORIES else [])
                 logger.info(f'Rating [{index}/{len(candidates)}]: {candidate_reference(candidate)}: '
                             f'{RATING_AUTO_REJECT}/5 by hard rule ({hard_rule_reason}) — saved, not notified')
+                if rejection_evidence:
+                    logger.info(f"Rejection evidence: {candidate_reference(candidate)}: {' | '.join(rejection_evidence)}")
                 await _save_job(
                     candidate, rating=RATING_AUTO_REJECT, summary=f'auto rejected {hard_rule_reason}',
-                    content=f'# Auto-rated {RATING_AUTO_REJECT} — {hard_rule_reason}\n\n{extract_text}',
+                    # The evidence joins the header lines: scripts read the description after the next blank line.
+                    content='\n'.join([f'# Auto-rated {RATING_AUTO_REJECT} — {hard_rule_reason}', '',
+                                       *rejection_evidence, extract_text]),
                 )
                 tools_module.record_job_outcome(
                     candidate['site'], candidate['job_id'], 'hard_ruled', rating=RATING_AUTO_REJECT, summary=hard_rule_reason

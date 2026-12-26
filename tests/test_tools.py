@@ -7363,7 +7363,7 @@ async def test_devologyx_regression_end_to_end():
     # regression has always demanded (it must never be notified), so the test asserts the new
     # outcome rather than being weakened to accommodate it.
     assert await agent.apply_hard_rules(candidate, extract) == (
-        'located in an excluded region: Netherlands'
+        'located in an excluded region: Netherlands — hybrid'
     )
 
     # The original mechanism still has to work on its own, for a posting the location gate does
@@ -8150,7 +8150,7 @@ async def test_would_not_live_here_applies_only_when_residence_is_pinned(monkeyp
 
     office = _make_extract(location='Warsaw, Poland (Hybrid)', workplace_type='hybrid',
                            description=_NEUTRAL_DESCRIPTION)
-    assert await agent.location_rejection_reason(office) == 'Poland', 'an office always pins you'
+    assert await agent.location_rejection_reason(office) == 'Poland — hybrid', 'an office always pins you'
 
     open_eu = _make_extract(location='Poland (Remote)', workplace_type='remote',
                             description=_NEUTRAL_DESCRIPTION)
@@ -14069,3 +14069,82 @@ async def test_blacklist_asks_a_forced_call_and_repost_json_in_text_and_both_cou
     with pytest.raises(ValueError, match='same_as_job_id'):
         await tools._repost_match_openrouter('p', stage_stats)
 
+
+
+# ---------------------------------------------------------------------------
+# occasional meetings and postings open to several places (Alan 4495565319, 2026-12-24)
+# ---------------------------------------------------------------------------
+
+ALAN_MEETINGS = 'We usually meet once per month in Paris.'
+
+
+def _alan_extract(**overrides) -> dict:
+    fields = {
+        'title': 'Fullstack Software Engineer', 'company': 'Alan', 'location': 'Belgium (Hybrid)',
+        'description': _NEUTRAL_DESCRIPTION, 'workplace_type': 'remote', 'residency_scope': 'area_wide',
+        'relocation': 'France; Belgium; Spain', 'occasional_meetings_quote': ALAN_MEETINGS,
+        'gate_quotes': {'workplace_type': [ALAN_MEETINGS]}, 'gate_reasons': {'workplace_type': 'Monthly meetings only.'},
+    }
+    return _make_extract(**{**fields, **overrides})
+
+
+@pytest.fixture
+def _belgium_out_spain_in(monkeypatch):
+    monkeypatch.setattr(preferences, 'would_not_live_here', lambda: ('Belgium', 'France', 'Germany', 'Netherlands'))
+    monkeypatch.setattr(preferences, 'would_live_here', lambda: ('Spain',))
+    monkeypatch.setattr(preferences, 'would_commute_here', lambda: ())
+
+
+async def test_a_remote_job_with_monthly_meetings_is_kept_uncapped_and_warned(_belgium_out_spain_in):
+    extract = _alan_extract()
+    agent.correct_location_workplace(extract)
+    assert extract['location'] == 'Belgium (Remote)'
+    assert await agent.location_rejection_reason(extract) == ''
+    assert agent.apply_rating_caps(extract, 5) == (5, '')
+    warnings = agent.build_deterministic_warnings(_make_candidate(), extract)
+    assert f'Occasional in-person meetings — the posting: "{ALAN_MEETINGS}"' in warnings
+    assert not any(warning.startswith('Hybrid') for warning in warnings)
+    assert f'Workplace evidence: "{ALAN_MEETINGS}"' in agent.format_extract_text(_make_candidate(), extract)
+
+
+@pytest.mark.parametrize(('relocation', 'scope', 'expected'), [
+    ('France; Belgium; Spain', 'area_wide', ''),
+    # Rubrik 4504834873: several places, none the user would live in.
+    ('France; Germany; Netherlands', 'area_wide', 'Belgium — hybrid'),
+    ('', 'area_wide', 'Belgium — hybrid'),
+    ('Belgium', 'country_only', 'Belgium — hybrid; residency pinned to the anchor country'),
+])
+async def test_a_hybrid_job_is_judged_on_every_place_it_accepts(_belgium_out_spain_in, relocation, scope, expected):
+    extract = _alan_extract(workplace_type='hybrid', relocation=relocation, residency_scope=scope)
+    assert await agent.location_rejection_reason(extract) == expected
+
+
+def test_location_rejection_evidence_gives_value_quote_and_reason():
+    extract = _alan_extract(workplace_type='hybrid', gate_reasons={'workplace_type': 'closed language, sponsor.'})
+    lines = agent.location_rejection_evidence(extract)
+    assert lines[0] == f'Workplace decided: hybrid — "{ALAN_MEETINGS}" — closed language, sponsor.'
+    assert lines[1].startswith('Residency scope decided: area_wide')
+    assert lines[2].startswith('Places accepted: France; Belgium; Spain')
+    assert agent._hard_rule_category('located in an excluded region: Belgium — hybrid') in agent.LOCATION_REJECTION_CATEGORIES
+
+
+@pytest.mark.parametrize(('location', 'workplace_type', 'expected'), [
+    ('Canada (Remote/Hybrid)', 'remote', 'Canada (Remote)'),
+    ('Warsaw, Poland (Hybrid from Warsaw office, or remote within Poland)', 'remote',
+     'Warsaw, Poland (Remote from Warsaw office, or remote within Poland)'),
+    ('Berlin, Germany (Hybrid)', 'hybrid', 'Berlin, Germany (Hybrid)'),
+    ('Berlin, Germany (Hybrid)', '', 'Berlin, Germany (Hybrid)'),
+])
+def test_correct_location_workplace(location, workplace_type, expected):
+    extract = {'location': location, 'workplace_type': workplace_type}
+    agent.correct_location_workplace(extract)
+    assert extract['location'] == expected
+
+
+def test_the_workplace_log_line_quotes_the_posting():
+    absent = {'kind': 'absent', 'currency': '', 'period': '', 'source': 'deterministic'}
+    lines = agent.format_extract_signal_lines(
+        {'site': 'linkedin', 'job_id': '1'},
+        {'location': 'Belgium (Remote)', 'workplace_type': 'remote', 'salary': '', 'salary_facts': absent,
+         'gate_quotes': {'workplace_type': [ALAN_MEETINGS]}}, '', {'countries': ['Belgium']})
+    assert f'Workplace: linkedin:1: "{ALAN_MEETINGS}" -> remote' in lines

@@ -51,7 +51,7 @@ _TWO_SIDED = (
     ('scraper', 'MODEL_NAME_SCRAPER', 'Stage 1b: drives the LinkedIn search'),
     ('company_overlap', 'MODEL_NAME_COMPANY_OVERLAP', 'Stage 1: is an overlapping card company an applied one'),
     ('extractor', 'MODEL_NAME_EXTRACTOR', 'Stage 2: facts from the job page (submit_job_extract)'),
-    ('gate_fields', 'MODEL_NAME_GATE_FIELDS', 'Stage 2: relocation, residency scope, language requirement'),
+    ('gate_fields', 'MODEL_NAME_GATE_FIELDS', 'Stage 2: relocation, residency scope, language requirement, workplace type'),
     ('posting_age', 'MODEL_NAME_POSTING_AGE', "Stage 2: the header's posting age when regex is unsure"),
     ('role_languages_estimate', 'MODEL_NAME_ROLE_LANGUAGES_ESTIMATE', "Stage 2: the team's working languages"),
     ('location_classify', 'MODEL_NAME_LOCATION_CLASSIFY', 'Stage 2: geography of a location string'),

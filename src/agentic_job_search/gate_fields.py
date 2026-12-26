@@ -1,8 +1,8 @@
 '''Ask Gate Fields: the extract fields that feed the gates, asked one at a time.
 
-`relocation`, `residency_scope` and `language_requirement` decide rejections. Asked together with every
-other field in the one extract call, the extractor gave a different value on a second run of the same
-page on 7-25 of 243 pages (2026-10-30). Asked one at a time, with what code read off the page header
+`relocation`, `residency_scope`, `language_requirement` and (since 2026-12-26) `workplace_type` decide
+rejections. Asked together with every other field in the one extract call, the extractor gave a different
+value on a second run of the same page on 7-25 of 243 pages (2026-10-30). Asked one at a time, with what code read off the page header
 stated as facts, a few reading rules and an explicit "not known" answer, the same model changed on 0-5%
 and agreed with a second model on all but 2 of 117 fields (scripts/local_field_probe.py, which tunes
 these definitions and imports them from here).
@@ -13,7 +13,8 @@ before it commits. A stated value stands only on quotes code finds in the page t
 (Verify Source Reference); otherwise it is absent. What a value MEANS for the gates is decided here in
 code, not left to the model: a remote job naming only an EU place leaves relocation empty, so the
 location gate's EU rule applies (live anywhere in the EU); an office city is kept, since a hybrid or
-on-site holder must live there.
+on-site holder must live there; a remote job with occasional in-person meetings is remote, and the passage
+about the meetings is kept for a warning (the user's rule, 2026-12-26).
 
 The extractor still fills these fields, so a field whose calls all fail keeps the extractor's
 verified value.
@@ -33,7 +34,7 @@ from agentic_job_search.triage import UnusableToolCallError, chat_openrouter_too
 
 logger = logging.getLogger(__name__)
 
-GATE_FIELDS = ('relocation', 'residency_scope', 'language_requirement')
+GATE_FIELDS = ('relocation', 'residency_scope', 'language_requirement', 'workplace_type')
 CALL_SITE = 'gate_fields'
 SYSTEM = ('You read one job posting page and answer one question about it. Answer only from the page and '
           'the header facts given with it.')
@@ -43,8 +44,13 @@ NOT_KNOWN = {
     'relocation': 'relocation_area_required_not_known',
     'residency_scope': 'residency_scope_not_known',
     'language_requirement': 'language_requirement_not_known',
+    'workplace_type': 'workplace_type_not_known',
 }
 RESIDENCY_SCOPES = ['city_only', 'country_only', 'area_wide']
+REMOTE_OCCASIONAL_MEETINGS = 'remote_occasional_meetings'
+WORKPLACE_TYPES = ['remote', REMOTE_OCCASIONAL_MEETINGS, 'hybrid', 'onsite']
+# The closed vocabulary of each field that has one, besides its NOT_KNOWN value.
+FIELD_VALUES = {'residency_scope': RESIDENCY_SCOPES, 'workplace_type': WORKPLACE_TYPES}
 # Why relocation has its value; code reads it (map_relocation). The numbers are the definition's rules.
 RELOCATION_BASES = ['stated', 'remote_area', 'remote_place_only', 'office', 'anywhere']
 # Rules every field reads the page by. Each came from a page the models misread (2026-10-30, 40 pages).
@@ -55,7 +61,8 @@ READING_RULES = (
     'job is remote or hybrid, the job is on-site; (c) company boilerplate describes the company, not this job: a '
     '"work from anywhere" culture, offices or countries the company is in, perks, and pay ranges or benefits '
     'listed per country never beat the header location or an explicit "based in"; only the posting saying this '
-    'job may be done from anywhere does; (d) a time-zone requirement is not a place.')
+    'job may be done from anywhere does; (d) a time-zone requirement is not a place; (e) a job done from home '
+    'except for meetings, team days or client visits once a month or less often is remote, not hybrid.')
 PLACES_FORMAT = ('Write places as the page names them, countries in full English ("United States", not "US"), '
                  'the office city as the header names it ("Vancouver, BC", "Greater Toronto Area, Canada"), several '
                  'separated by "; ", with no qualifiers such as time zones.')
@@ -87,14 +94,25 @@ DEFINITIONS = {
         'an asset, a plus or nice to have is not required; a requirement may be implied ("Bilingualism (English '
         'and French). French is an asset but not required." -> "english"). '
         f'"{NOT_KNOWN["language_requirement"]}" when the posting names no language it requires.'),
+    'workplace_type': (
+        'Where the work is done. "remote" if the holder works from home or anywhere, including when the posting '
+        'lets the holder choose between remote and an office. "remote_occasional_meetings" if the job is remote '
+        'but the holder must sometimes travel to meet in person: meetings, team days, gatherings or client visits '
+        'once a month or less often ("we usually meet once per month in Paris", "quarterly visits to our London '
+        'office"), or with no frequency given ("regular in-person time for key milestones"); quote the passage '
+        'about the travel. "hybrid" if the holder must regularly work from an office more often than once a month '
+        '("2-3 days per week in the office"), or the posting calls the job hybrid and does not say how often the '
+        'holder must come in. "onsite" if the work is done at the employer\'s or a client\'s place. The posting\'s '
+        'own words about office days beat a "remote" header; a header alone settles it when the posting says '
+        f'nothing more. "{NOT_KNOWN["workplace_type"]}" when neither the header nor the posting settles it.'),
 }
 
 
 def output_schema(field_name: str) -> dict:
     '''The reply's shape: the evidence and the reason come before the value (decoded in this order).'''
     value: dict = {'type': 'string'}
-    if field_name == 'residency_scope':
-        value['enum'] = [*RESIDENCY_SCOPES, NOT_KNOWN[field_name]]
+    if field_name in FIELD_VALUES:
+        value['enum'] = [*FIELD_VALUES[field_name], NOT_KNOWN[field_name]]
     properties = {'quotes': {'type': 'array', 'items': {'type': 'string'}}, 'reason': {'type': 'string'},
                   'value': value}
     if field_name == 'relocation':
@@ -239,6 +257,8 @@ async def map_value(answer: Answer) -> str:
     if answer.field == 'residency_scope':
         # An office pins residence to its city; the gates know the country level, which it implies.
         return 'country_only' if answer.raw_value == 'city_only' else answer.raw_value
+    if answer.field == 'workplace_type':
+        return 'remote' if answer.raw_value == REMOTE_OCCASIONAL_MEETINGS else answer.raw_value
     return ', '.join(part.strip().lower() for part in answer.raw_value.split(',') if part.strip())
 
 
@@ -278,6 +298,11 @@ async def ask_gate_fields(candidate: dict, extract: dict, page: JobPage, stage_s
         extract[field_name] = answer.value
         # The passages this answer stands on, for the run log's quote-then-value lines (NFR Observability).
         extract.setdefault('gate_quotes', {})[field_name] = list(answer.quotes) if not answer.rejected else []
+        # Why the model gave it, for a rejection to be explained without opening the trace (2026-12-26).
+        extract.setdefault('gate_reasons', {})[field_name] = answer.reason if not answer.rejected else ''
+        if field_name == 'workplace_type':
+            meets = answer.raw_value == REMOTE_OCCASIONAL_MEETINGS and not answer.rejected
+            extract['occasional_meetings_quote'] = ' … '.join(answer.quotes) if meets else ''
         if field_name == 'relocation':
             # The grounded passage, shown with the warning (Build Deterministic Warnings).
             extract['relocation_quote'] = ' … '.join(answer.quotes) if answer.value else ''

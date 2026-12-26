@@ -89,6 +89,7 @@ def _hybrid_replies() -> dict[str, list[str]]:
         'relocation': [_reply('Vancouver, BC', ['Vancouver, BC', 'Hybrid'], basis='office')],
         'residency_scope': [_reply('city_only', ['You are located in Vancouver or willing to relocate.'])],
         'language_requirement': [_reply('English', ['Fluent English'])],
+        'workplace_type': [_reply('hybrid', ['Hybrid'])],
     }
 
 
@@ -101,9 +102,12 @@ async def test_a_cited_answer_reaches_the_extract_as_the_gates_read_it(monkeypat
                        'residency_scope': 'country_only', 'language_requirement': 'english',
                        'gate_quotes': {'relocation': ['Vancouver, BC', 'Hybrid'],
                                        'residency_scope': ['You are located in Vancouver or willing to relocate.'],
-                                       'language_requirement': ['Fluent English']}}
+                                       'language_requirement': ['Fluent English'],
+                                       'workplace_type': ['Hybrid']},
+                       'gate_reasons': dict.fromkeys(gate_fields.GATE_FIELDS, 'because the page says so'),
+                       'workplace_type': 'hybrid', 'occasional_meetings_quote': ''}
     assert answers['residency_scope'].raw_value == 'city_only', 'the office city is kept for the trace'
-    assert stats['cost'] == pytest.approx(0.003)
+    assert stats['cost'] == pytest.approx(0.004)
 
 
 async def test_the_prompt_states_the_header_facts_code_read(monkeypatch, countries):
@@ -133,16 +137,19 @@ async def test_an_answer_off_the_schema_is_asked_again_and_its_cost_counted(monk
     stats = {'cost': 0.0}
     answers = await gate_fields.ask_gate_fields({}, {}, _page(), stats)
     assert answers['residency_scope'].attempt == 2
-    assert stats['cost'] == pytest.approx(0.004), 'the refused call was paid for too'
+    assert stats['cost'] == pytest.approx(0.005), 'the refused call was paid for too'
 
 
 async def test_not_known_is_absent(monkeypatch, countries):
     _fake_chat(monkeypatch, {f: [_reply(gate_fields.NOT_KNOWN[f], [], basis='' if f == 'relocation' else None)]
                              for f in gate_fields.GATE_FIELDS})
-    extract = {'relocation': 'Spain', 'residency_scope': 'area_wide', 'language_requirement': 'german'}
+    extract = {'relocation': 'Spain', 'residency_scope': 'area_wide', 'language_requirement': 'german',
+               'workplace_type': 'hybrid'}
     await gate_fields.ask_gate_fields({}, extract, _page(), {})
     assert extract == {'relocation': '', 'relocation_quote': '', 'residency_scope': '', 'language_requirement': '',
-                       'gate_quotes': {'relocation': [], 'residency_scope': [], 'language_requirement': []}}
+                       'workplace_type': '', 'occasional_meetings_quote': '',
+                       'gate_quotes': {f: [] for f in gate_fields.GATE_FIELDS},
+                       'gate_reasons': dict.fromkeys(gate_fields.GATE_FIELDS, 'because the page says so')}
 
 
 async def test_a_quote_not_on_the_page_rejects_the_value_and_is_counted(monkeypatch, countries, caplog):
@@ -246,3 +253,37 @@ def test_a_time_zone_only_limit_is_defined_as_area_wide():
     '''whizdom.ai 4484622049 (2026-11-12): "strong overlap with European time zones" names no country.'''
     definition = gate_fields.DEFINITIONS['residency_scope']
     assert 'time-zone overlap' in definition and '"area_wide"' in definition
+
+
+MONTHLY_MEETINGS = 'We usually meet once per month in Paris.'
+
+
+@pytest.mark.parametrize(('raw_value', 'quote', 'expected', 'meetings'), [
+    ('remote_occasional_meetings', MONTHLY_MEETINGS, 'remote', MONTHLY_MEETINGS),   # Alan 4495565319
+    ('hybrid', '3 days per week in the office', 'hybrid', ''),
+    ('remote', 'remote within Poland, or from our Warsaw office', 'remote', ''),
+    ('remote_occasional_meetings', 'We meet every quarter', '', ''),   # not on the page: rejected
+])
+async def test_occasional_meetings_are_remote_and_their_passage_is_kept(
+        monkeypatch, countries, raw_value, quote, expected, meetings):
+    page_text = f'{PAGE}\n{MONTHLY_MEETINGS}\n3 days per week in the office\nremote within Poland, or from our Warsaw office'
+    page = JobPage(text=page_text, source='dom', markdown=page_text,
+                   header=HeaderCard(location='Belgium', workplace='remote'))
+    replies = _hybrid_replies()
+    replies['workplace_type'] = [_reply(raw_value, [quote])]
+    _fake_chat(monkeypatch, replies)
+    extract = {'workplace_type': 'hybrid'}
+    answers = await gate_fields.ask_gate_fields({}, extract, page, {})
+    assert extract['workplace_type'] == expected
+    assert answers['workplace_type'].rejected == (expected == '')
+    assert extract['occasional_meetings_quote'] == meetings
+
+
+async def test_a_failed_workplace_call_keeps_the_extractor_value(monkeypatch, countries):
+    replies = _hybrid_replies()
+    replies['workplace_type'] = [RuntimeError('down')] * config.GATE_FIELDS_ATTEMPTS
+    _fake_chat(monkeypatch, replies)
+    extract = {'workplace_type': 'onsite'}
+    await gate_fields.ask_gate_fields({}, extract, _page(), {})
+    assert extract['workplace_type'] == 'onsite'
+    assert 'workplace_type' not in extract['gate_quotes'], 'the extractor quote is then the one to show'
