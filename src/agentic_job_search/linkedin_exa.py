@@ -355,12 +355,15 @@ async def prefer_english(fetch: ExaFetch, header: HeaderCard, candidate: dict,
         header_again, in_english = fetched_job_header(again, candidate)
     except ExaPageError as ex:
         outcome = f'fetching it again failed ({ex})'
+        log_outcome = outcome
     else:
         if in_english:
-            logger.info(f'{reference}: the page came in another language ({title_field!r}); fetched again in English')
+            logger.info(f'{reference}: page in another language ({title_field!r}); fetched again in English')
             return again, header_again
-        outcome = f'fetched again, still not in English ({again.reply.get("title")!r})'
-    logger.info(f'{reference}: the page is in another language ({title_field!r}); {outcome}. Reading it as it is: '
+        again_title = again.reply.get('title')
+        outcome = f'fetched again, still not in English ({again_title!r})'
+        log_outcome = f"fetched again, still not in English ({'same title' if again_title == title_field else repr(again_title)})"
+    logger.info(f'{reference}: page in another language ({title_field!r}); {log_outcome}. Reading it as it is: '
                 f'company, location and age from the search card, employment type and closed notice unknown')
     job_trace.record('page_in_another_language', title=title_field, outcome=outcome)
     return fetch, header

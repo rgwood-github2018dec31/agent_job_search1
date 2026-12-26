@@ -4602,10 +4602,14 @@ async def location_rejection_reason(extract: dict) -> str:
 
 def location_rejection_evidence(extract: dict) -> list[str]:
     '''What a location or relocation rejection stood on: each deciding field's value, the posting's words
-    and the model's reason, for the run log and the saved job (NFR Observability, 2026-12-26).'''
+    and the model's reason, for the run log and the saved job (NFR Observability, 2026-12-26).
+
+    A passage shared by several deciding fields is printed once, numbered, on a final `quotes:` line;
+    each field names the numbers it stood on.'''
     gate_quotes = extract.get('gate_quotes') or {}
     gate_reasons = extract.get('gate_reasons') or {}
     extract_quotes = extract.get('quotes') or {}
+    quote_numbers: dict[str, int] = {}
     lines = []
     for label, field_name, value, quotes in (
         ('Workplace decided', 'workplace_type', derive_workplace_type(extract), workplace_quotes(extract)),
@@ -4614,8 +4618,25 @@ def location_rejection_evidence(extract: dict) -> list[str]:
         ('Places accepted', 'relocation', str(extract.get('relocation') or ''),
          gate_quotes.get('relocation') or extract_quotes.get('relocation')),
     ):
-        why = ' — '.join(part for part in (quoted_passages(quotes), gate_reasons.get(field_name, '')) if part)
-        lines.append(f"{label}: {value or 'not stated'}" + (f' — {why}' if why else ''))
+        if isinstance(quotes, str):
+            quotes = [quotes]
+        numbers = []
+        for quote in quotes or []:
+            if not str(quote).strip():
+                continue
+            if quote not in quote_numbers:
+                quote_numbers[quote] = len(quote_numbers) + 1
+            numbers.append(quote_numbers[quote])
+        parts = [f"{label}: {value or 'not stated'}"]
+        if numbers:
+            parts.append(f"[{','.join(map(str, numbers))}]")
+        if reason := gate_reasons.get(field_name, ''):
+            parts.append(f'— {reason}')
+        lines.append(' '.join(parts))
+    if quote_numbers:
+        lines.append('quotes: ' + ' '.join(
+            f'[{number}] "{quote}"' for quote, number in sorted(quote_numbers.items(), key=lambda item: item[1])
+        ))
     return lines
 
 
@@ -5991,8 +6012,8 @@ async def _evaluate_candidates(
                                       if rejection_category in LOCATION_REJECTION_CATEGORIES else [])
                 logger.info(f'Rating [{index}/{len(candidates)}]: {candidate_reference(candidate)}: '
                             f'{RATING_AUTO_REJECT}/5 by hard rule ({hard_rule_reason}) — saved, not notified')
-                if rejection_evidence:
-                    logger.info(f"Rejection evidence: {candidate_reference(candidate)}: {' | '.join(rejection_evidence)}")
+                for evidence_line in rejection_evidence:
+                    logger.info(f'Rejection evidence: {candidate_reference(candidate)}: {evidence_line}')
                 await _save_job(
                     candidate, rating=RATING_AUTO_REJECT, summary=f'auto rejected {hard_rule_reason}',
                     # The evidence joins the header lines: scripts read the description after the next blank line.

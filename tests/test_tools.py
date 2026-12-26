@@ -2394,6 +2394,8 @@ def _wire_openrouter_loop(monkeypatch, chat_responses: list, chat_requests: list
         chat_requests.append(json.loads(json.dumps(args)))
         return chat_responses.pop(0)
 
+    # These replies are OpenRouter's shape, so the extractor is remote here whichever side config defaults to.
+    monkeypatch.setattr(config_module, 'MODEL_NAME_EXTRACTOR', config_module.MODEL_NAME_SINGLE_TURN)
     monkeypatch.setattr(extract_openrouter, 'call_mcp_tool', fake_call_mcp_tool)
 
 
@@ -2455,6 +2457,7 @@ async def test_openrouter_loop_returns_none_on_a_chat_timeout_so_the_fallback_ru
         timeouts.append(timeout_seconds)
         raise RuntimeError("MCP tool 'chat' at http://127.0.0.1:8006/mcp timed out after 180.0s")
 
+    monkeypatch.setattr(config_module, 'MODEL_NAME_EXTRACTOR', config_module.MODEL_NAME_SINGLE_TURN)
     monkeypatch.setattr(extract_openrouter, 'call_mcp_tool', timing_out_call_mcp_tool)
     with caplog.at_level(logging.WARNING):
         assert await _run_loop() is None
@@ -2610,7 +2613,7 @@ async def test_openrouter_loop_drops_an_endpoint_that_omits_every_optional_field
     (2026-10-26); pinned there, the 2026-10-25 run rated 12 of 12 jobs with no location. Asking
     that endpoint again does not help, so the pin moves on and the page is asked afresh.'''
     from agentic_job_search import endpoint_pin
-    model = config_module.MODEL_NAME_EXTRACTOR
+    model = config_module.MODEL_NAME_SINGLE_TURN
     monkeypatch.setitem(endpoint_pin._pins, model, endpoint_pin.EndpointPin(model, [
         (1e-7, {'tag': 'inference-net/us', 'quantization': 'fp8'}),
         (2e-7, {'tag': 'morph/fp8', 'quantization': 'fp8'}),
@@ -14162,10 +14165,27 @@ async def test_a_hybrid_job_is_judged_on_every_place_it_accepts(_belgium_out_spa
 def test_location_rejection_evidence_gives_value_quote_and_reason():
     extract = _alan_extract(workplace_type='hybrid', gate_reasons={'workplace_type': 'closed language, sponsor.'})
     lines = agent.location_rejection_evidence(extract)
-    assert lines[0] == f'Workplace decided: hybrid — "{ALAN_MEETINGS}" — closed language, sponsor.'
+    assert lines[0] == 'Workplace decided: hybrid [1] — closed language, sponsor.'
     assert lines[1].startswith('Residency scope decided: area_wide')
     assert lines[2].startswith('Places accepted: France; Belgium; Spain')
+    assert lines[3] == f'quotes: [1] "{ALAN_MEETINGS}"'
     assert agent._hard_rule_category('located in an excluded region: Belgium — hybrid') in agent.LOCATION_REJECTION_CATEGORIES
+
+
+def test_location_rejection_evidence_prints_a_shared_quote_once():
+    shared = 'Fully remote.'
+    extract = _alan_extract(
+        workplace_type='remote',
+        gate_quotes={'workplace_type': [shared], 'residency_scope': ['Poland', shared],
+                     'relocation': [shared]},
+        gate_reasons={'workplace_type': 'Remote.', 'residency_scope': 'Silent.', 'relocation': 'Poland.'},
+        relocation='Poland', residency_scope='area_wide')
+    assert agent.location_rejection_evidence(extract) == [
+        'Workplace decided: remote [1] — Remote.',
+        'Residency scope decided: area_wide [2,1] — Silent.',
+        'Places accepted: Poland [1] — Poland.',
+        'quotes: [1] "Fully remote." [2] "Poland"',
+    ]
 
 
 @pytest.mark.parametrize(('location', 'workplace_type', 'expected'), [

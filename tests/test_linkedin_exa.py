@@ -215,7 +215,18 @@ async def test_a_page_in_another_language_is_read_with_the_cards_facts(fetched_i
     assert page.header.workplace == 'remote' and page.header.posted == ''
     assert page.company_slug == 'acme-data' and 'Minimum 5 years of experience' in page.model_text
     assert fetched_in_turn == [] and stats['cost'] == pytest.approx(2 * 0.0012), 'asked once more for English'
-    assert 'still not in English' in caplog.text
+    title = PAGES_IN_ANOTHER_LANGUAGE[language][0]
+    assert 'still not in English' in caplog.text and '(same title)' in caplog.text
+    assert caplog.text.count(repr(title)) == 1, 'the same title is logged once, not repeated for the refetch'
+
+
+async def test_a_still_foreign_page_with_a_new_title_logs_it(fetched_in_turn, caplog):
+    korean_title = PAGES_IN_ANOTHER_LANGUAGE['korean'][0]
+    fetched_in_turn.extend([page_in_another_language('polish'), page_in_another_language('korean')])
+    with caplog.at_level('INFO', logger=lx.logger.name):
+        await lx.read_job_page_exa(CANDIDATE)
+    assert 'still not in English' in caplog.text and 'same title' not in caplog.text
+    assert repr(korean_title) in caplog.text
 
 
 async def test_an_english_page_on_the_second_fetch_is_the_one_read(fetched_in_turn):
