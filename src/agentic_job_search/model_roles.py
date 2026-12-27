@@ -185,12 +185,54 @@ def describe_model(model: str) -> str:
     return f'{model} ({route})'
 
 
+def _shown_fallback_model(model: str) -> str:
+    '''A model as the fallback lines name it: the shared local option by that name, else describe_model.'''
+    if model == config.MODEL_NAME_LOCAL_OPTION:
+        return f'{model} (local option)'
+    return describe_model(model)
+
+
+def _fallback_paths() -> list[tuple[str, list[str]]]:
+    '''The fallback chains active this run, in task order: (label, models from primary to last resort).
+
+    Only paths that can happen on the run's chosen sides and overrides are included: a task already on
+    Anthropic has none, and salary on the local model asks no second local model. The scraper's local
+    query re-run and whole-run Anthropic handover are separate paths; a remote scraper has only the latter.
+    '''
+    from agentic_job_search.salary import salary_local_fallback_model  # salary imports this module
+
+    paths: list[tuple[str, list[str]]] = []
+    for task in tasks():
+        primary = model_for(task)
+        route = route_for(primary)
+        if task == 'query' and route != 'anthropic':
+            paths.append((task, [primary, ANTHROPIC_MODEL_NAME_MEDIUM]))
+        elif task == 'scraper' and route != 'anthropic':
+            if route == 'ollama':
+                paths.append((f'{task} (query fails)', [primary, config.SCRAPER_REMOTE_MODEL]))
+            paths.append((f'{task} (run fails)', [primary, ANTHROPIC_MODEL_NAME_LOW]))
+        elif task in ('company_match', 'extractor', 'applied_job_metadata', 'pdf_categorize') \
+                and route != 'anthropic':
+            paths.append((task, [primary, ANTHROPIC_MODEL_NAME_LOW]))
+        elif task == 'salary' and route != 'ollama':
+            fallback = salary_local_fallback_model()
+            if fallback != primary:
+                paths.append((task, [primary, fallback]))
+        elif task == 'rating':
+            # rate_job asks the primary then MODEL_NAME_RATING_FALLBACKS; no Anthropic step follows them.
+            paths.append((task, list(dict.fromkeys((primary, *config.MODEL_NAME_RATING_FALLBACKS)))))
+        elif task == 'reference_summary':
+            paths.append((task, list(dict.fromkeys((primary, OLLAMA_MODEL_NAME_TRIAGE, ANTHROPIC_MODEL_NAME_LOW)))))
+    return paths
+
+
 def model_role_lines() -> list[str]:
-    '''The startup log's lines: the shared options once, one per task, then the fallbacks.
+    '''The startup log's lines: the shared options once, one per task, then the active fallbacks.
 
     A task's line names a model only when it differs from its side's shared option (MODEL_NAME_REMOTE_OPTION or
     MODEL_NAME_LOCAL_OPTION) or is a run override; its other option only when it differs from that side's shared
-    option, or why there is none.
+    option, or why there is none. Each fallback line repeats the primary so "a -> b" reads as what runs now and
+    what answers if it fails.
     '''
     known = tasks()
     width = max(map(len, known))
@@ -216,12 +258,11 @@ def model_role_lines() -> list[str]:
         detail = ' '.join(bits)
         lines.append(f'  {task:<{width}}  {side:<6}' + (f'  {detail}' if detail else '')
                      + f' — {entry.purpose}')
-    lines.append('  fallbacks: rating -> ' + ', '.join(config.MODEL_NAME_RATING_FALLBACKS)
-                 + f' then {ANTHROPIC_MODEL_NAME_MEDIUM}; local scraper query -> {config.SCRAPER_REMOTE_MODEL}; '
-                 f'salary -> {describe_model(config.MODEL_NAME_SALARY_LOCAL_FALLBACK)}; query -> '
-                 f'{ANTHROPIC_MODEL_NAME_MEDIUM}; company_match, extractor, applied_job_metadata, pdf_categorize '
-                 f'-> {ANTHROPIC_MODEL_NAME_LOW}; reference_summary -> {describe_model(OLLAMA_MODEL_NAME_TRIAGE)} '
-                 f'then {ANTHROPIC_MODEL_NAME_LOW}')
+    paths = _fallback_paths()
+    lines.append("  fallbacks (if a task's model fails or its answer is unusable):")
+    label_width = max((len(label) for label, _models in paths), default=0)
+    for label, models in paths:
+        lines.append(f'    {label:<{label_width}}  ' + ' -> '.join(_shown_fallback_model(model) for model in models))
     return lines
 
 

@@ -7,9 +7,20 @@ from agentic_job_search import config as config_module
 from agentic_job_search import extract_openrouter, model_roles, salary, triage
 from agentic_job_search.model_roles import SIDE_REMOTE, model_for
 from fakes import as_tool
-from utils_tools_n_agents_common.models import route_for
+from utils_tools_n_agents_common.models import (
+    ANTHROPIC_MODEL_NAME_LOW,
+    ANTHROPIC_MODEL_NAME_MEDIUM,
+    OLLAMA_MODEL_NAME_TRIAGE,
+    route_for,
+)
 
 LOCAL = config_module.MODEL_NAME_LOCAL_OPTION
+
+
+def _fallback_line(text: str, label: str) -> str:
+    '''The startup log's fallback line for `label`, or '' when this run has no such path.'''
+    return next((line for line in text.splitlines()
+                 if line.startswith('    ') and line[4:].startswith(f'{label} ')), '')
 
 # Config constants that name a model but are not a task's option, each with why.
 NOT_A_TASK = {
@@ -89,7 +100,7 @@ def test_the_startup_log_names_each_task_and_what_was_switched(caplog):
     assert 'switched: rating' in text
     assert 'remote option: ' in text and 'local option: ' in text
     assert f'{LOCAL} (' in text
-    assert 'no local option' in text and 'fallbacks:' in text
+    assert 'no local option' in text and "fallbacks (if a task's model fails or its answer is unusable):" in text
     lines = {line.strip().split()[0]: line for line in text.splitlines() if line.startswith('  ') and ' — ' in line}
     assert all(config_module.LOCAL_MODEL_DESCRIPTIONS[LOCAL] not in line for line in lines.values()), \
         'the local option is described once, in the header'
@@ -97,6 +108,43 @@ def test_the_startup_log_names_each_task_and_what_was_switched(caplog):
     assert LOCAL not in lines['rating'], 'a shared option is named in the header, not on the task line'
     assert config_module.MODEL_NAME_SINGLE_TURN not in lines['query'], 'the shared option is not repeated'
     assert 'Exa server tool via OpenRouter' in lines['page_fetch']
+
+
+def test_fallbacks_show_each_active_path_from_its_primary(caplog):
+    with caplog.at_level(logging.INFO):
+        model_roles.log_model_roles()
+    text = caplog.text
+    rating = _fallback_line(text, 'rating')
+    assert f'-> {config_module.MODEL_NAME_RATING_FALLBACKS[0]} (openrouter)' in rating
+    assert ANTHROPIC_MODEL_NAME_MEDIUM not in rating, 'rating has no Anthropic step after its fallbacks'
+    assert f'-> {ANTHROPIC_MODEL_NAME_MEDIUM} (anthropic)' in _fallback_line(text, 'query')
+    assert (f'{LOCAL} (local option) -> {ANTHROPIC_MODEL_NAME_LOW} (anthropic)'
+            in _fallback_line(text, 'extractor'))
+    assert f'{LOCAL} (local option)' in _fallback_line(text, 'salary')
+    assert (f'{model_roles.describe_model(OLLAMA_MODEL_NAME_TRIAGE)} -> {ANTHROPIC_MODEL_NAME_LOW} (anthropic)'
+            in _fallback_line(text, 'reference_summary'))
+    assert f'-> {ANTHROPIC_MODEL_NAME_LOW} (anthropic)' in _fallback_line(text, 'scraper (run fails)')
+    assert not _fallback_line(text, 'scraper (query fails)'), 'a remote scraper has no per-query local re-run'
+
+
+def test_a_local_scraper_shows_both_its_query_and_whole_run_fallbacks(caplog):
+    model_roles.set_sides(local=['scraper'], explicit_all=True)
+    with caplog.at_level(logging.INFO):
+        model_roles.log_model_roles()
+    text = caplog.text
+    query = _fallback_line(text, 'scraper (query fails)')
+    assert f'{LOCAL} (local option) -> {config_module.SCRAPER_REMOTE_MODEL} (openrouter)' in query
+    assert f'-> {ANTHROPIC_MODEL_NAME_LOW} (anthropic)' in _fallback_line(text, 'scraper (run fails)')
+
+
+def test_fallbacks_omit_paths_that_cannot_happen_this_run(caplog, monkeypatch):
+    model_roles.set_sides(local=['salary'], explicit_all=True)
+    monkeypatch.setattr(config_module, 'MODEL_NAME_QUERY', ANTHROPIC_MODEL_NAME_MEDIUM)
+    with caplog.at_level(logging.INFO):
+        model_roles.log_model_roles()
+    text = caplog.text
+    assert not _fallback_line(text, 'salary'), 'salary on the local model asks no second local model'
+    assert not _fallback_line(text, 'query'), 'a task already on Anthropic has no fallback'
 
 
 async def test_chat_openrouter_sends_a_local_model_to_the_local_server(monkeypatch):
