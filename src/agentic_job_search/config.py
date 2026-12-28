@@ -517,8 +517,6 @@ MODEL_NAME_SALARY = MODEL_NAME_SINGLE_TURN
 # intelligence tier. Reached only for a job about to be notified whose salary reading is `absent`,
 # once per job, then cached. It gates nothing: the answer is shown as a labelled estimate.
 MODEL_NAME_SALARY_ESTIMATE = MODEL_NAME_SINGLE_TURN
-# The extraction loop is a short tool-calling conversation on the flash-tier single-turn model.
-MODEL_NAME_EXTRACTOR = MODEL_NAME_SINGLE_TURN
 MODEL_NAME_PAGE_FETCH = MODEL_NAME_SINGLE_TURN   # issues the web_fetch call (linkedin_exa)
 # Applied-job PDF metadata and Downloads PDF categorization, both text only (a scan is OCRed locally
 # first). On the single-turn model since 2026-12-16 (the user: Haiku is no longer a primary);
@@ -571,6 +569,9 @@ MODEL_NAME_SALARY_LOCAL_FALLBACK = MODEL_NAME_SCRAPER_LOCAL_QWEN4
 # the run's one local model (the user's rule, 2026-12-11); the remote option is the task's own constant.
 MODEL_NAME_LOCAL_OPTION = MODEL_NAME_SCRAPER_LOCAL_QWEN4
 MODEL_NAME_REMOTE_OPTION = MODEL_NAME_SINGLE_TURN
+# The extraction loop is a short tool-calling conversation. On the local qwen4 for the next run (the user,
+# 2026-12-26); before that it was MODEL_NAME_SINGLE_TURN.
+MODEL_NAME_EXTRACTOR = MODEL_NAME_LOCAL_OPTION
 # Tasks that used to ride chat_openrouter's default model, named so each can be switched on its own.
 MODEL_NAME_LOCATION_CLASSIFY = MODEL_NAME_SINGLE_TURN   # location.py: geography of a location string
 MODEL_NAME_LOCATION_GUESS = MODEL_NAME_SINGLE_TURN      # agent.py: would the user live in a country not listed
