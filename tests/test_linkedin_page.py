@@ -201,6 +201,21 @@ def test_a_failed_logo_fetch_blanks_the_image_and_warns(monkeypatch, tmp_path, c
     assert any('Company logo' in r.message and LOGO_URL in r.message for r in caplog.records)
 
 
+def test_asset_fetch_http_error_includes_reason_and_bounded_body(monkeypatch, tmp_path):
+    class Response:
+        status_code = 503
+        reason = 'Service Unavailable'
+        text = 'upstream overloaded; retry later ' + 'x' * 400
+
+    monkeypatch.setattr(lp, '_http_get', lambda url: Response())
+    with pytest.raises(RuntimeError) as excinfo:
+        lp.store_asset_once('https://media.licdn.com/logo.png', tmp_path / 'assets')
+    message = str(excinfo.value)
+    assert 'HTTP 503 Service Unavailable' in message
+    assert 'upstream overloaded; retry later' in message
+    assert 'chars not shown' in message
+
+
 def test_company_dir_name_keeps_proper_case():
     assert lp.company_dir_name('Experis Canada') == 'Experis Canada'
     assert lp.company_dir_name('A/B: Labs') == 'A_B_ Labs'

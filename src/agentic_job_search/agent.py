@@ -4838,7 +4838,7 @@ def salary_figure_listed(extract: dict) -> bool:
     return salary_facts_of(extract)['kind'] != 'absent'
 
 
-async def already_applied_warnings(candidate: dict, extract: dict, extract_text: str, page,
+async def already_applied_warnings(candidate: dict, extract: dict, extract_text: str, page: JobPage | None,
                                    playwright_mcp_url: str, stage_stats: dict) -> tuple[list[str], dict[str, int]]:
     '''Search Organization for the poster (unless an agency) and the end client: (the warning lines,
     the funnel counters it raised: organization_search_undecided, organization_search_failed).

@@ -60,7 +60,6 @@ from agentic_job_search.config import (
     COMPANY_PAGE_ARCHIVE_MAX_AGE_DAYS,
     LINKEDIN_COMPANY_URL,
     LINKEDIN_EMPLOYMENT_TYPES,
-    LINKEDIN_JOB_DESCRIPTION_HEADING,
     LINKEDIN_SIGNED_OUT_BLOCK_STATUSES,
     LINKEDIN_SIGNED_OUT_FETCH_TIMEOUT_SECONDS,
     LINKEDIN_SIGNED_OUT_HEADERS,
@@ -87,6 +86,7 @@ from agentic_job_search.linkedin_page import (
     localize_assets,
     norm,
     raw_html_path,
+    reading_document_skeleton,
     save_raw_html,
     strip_js,
     visible_block_match,
@@ -241,16 +241,7 @@ def reading_document(header: HeaderCard, criteria: dict[str, str], description: 
     '''What the extractor reads, in the signed-in page's order: company, title, location and the
     age on their own lines, then the description under LINKEDIN_JOB_DESCRIPTION_HEADING, then the
     criteria. Built from the parsed parts, so no page furniture reaches the model.'''
-    doc = BeautifulSoup('<html><body><main></main></body></html>', 'lxml')
-    main = doc.main
-    for line in (header.company, header.title, header.location, header.posted, header.salary):
-        if line:
-            p = doc.new_tag('p')
-            p.string = line
-            main.append(p)
-    heading = doc.new_tag('h2')
-    heading.string = LINKEDIN_JOB_DESCRIPTION_HEADING
-    main.append(heading)
+    doc, main = reading_document_skeleton(header, include_salary=True)
     main.append(copy.copy(description))
     if criteria:
         heading = doc.new_tag('h2')

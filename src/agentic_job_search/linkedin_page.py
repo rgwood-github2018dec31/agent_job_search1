@@ -295,7 +295,9 @@ def store_asset_once(url: str, directory: Path) -> tuple[Path, bool]:
     except requests.RequestException as ex:
         raise RuntimeError(f'fetching {url} failed: {type(ex).__name__}: {ex}') from ex
     if resp.status_code != HTTPStatus.OK:
-        raise RuntimeError(f'fetching {url} returned HTTP {resp.status_code}')
+        raise RuntimeError(
+            f'fetching {url} returned HTTP {resp.status_code} {resp.reason}: {snippet(resp.text)}'
+        )
     mime = resp.headers.get('content-type', '').split(';')[0].strip()
     name = f'{hashlib.sha256(resp.content).hexdigest()[:CONTENT_HASH_CHARS]}.{_EXTENSION_BY_MIME.get(mime, "bin")}'
     try:
@@ -307,6 +309,24 @@ def store_asset_once(url: str, directory: Path) -> tuple[Path, bool]:
     except OSError as ex:
         raise RuntimeError(f'storing {url} in {directory} failed: {type(ex).__name__}: {ex}') from ex
     return directory / name, True
+
+
+def reading_document_skeleton(header: HeaderCard, *, include_salary: bool = False) -> tuple[BeautifulSoup, Tag]:
+    '''The extractor document's shared header: company, title, location, posted age (and salary when
+    asked) on their own lines, then the LINKEDIN_JOB_DESCRIPTION_HEADING heading. Returns
+    (document, main); each reader appends its own description body.'''
+    doc = BeautifulSoup('<html><body><main></main></body></html>', 'lxml')
+    main = doc.main
+    lines = (header.company, header.title, header.location, header.posted, header.salary if include_salary else '')
+    for line in lines:
+        if line:
+            p = doc.new_tag('p')
+            p.string = line
+            main.append(p)
+    heading = doc.new_tag('h2')
+    heading.string = LINKEDIN_JOB_DESCRIPTION_HEADING
+    main.append(heading)
+    return doc, main
 
 
 def posting_company(soup: BeautifulSoup) -> str | None:

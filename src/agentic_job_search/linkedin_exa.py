@@ -43,7 +43,6 @@ from agentic_job_search.company_domain import SOURCE_EXA as IDENTITY_SOURCE_EXA
 from agentic_job_search.config import (
     LINKEDIN_COMPANY_URL,
     LINKEDIN_EMPLOYMENT_TYPES,
-    LINKEDIN_JOB_DESCRIPTION_HEADING,
     LLM_OPENROUTER_MCP_URL,
     MODEL_NAME_PAGE_FETCH,
     PAGE_FETCH_ALLOWED_DOMAINS,
@@ -64,6 +63,7 @@ from agentic_job_search.linkedin_page import (
     is_closed_text,
     norm,
     raw_html_path,
+    reading_document_skeleton,
 )
 from agentic_job_search.linkedin_signed_out import (
     NoArchivedCopyError,
@@ -302,16 +302,7 @@ def job_company_slug(content: str) -> str:
 def reading_document(header: HeaderCard, body_markdown: str) -> BeautifulSoup:
     '''What the extractor reads, in the signed-in page's order: company, title, location and the age on
     their own lines, then the page's body under LINKEDIN_JOB_DESCRIPTION_HEADING, rendered from Exa's Markdown.'''
-    doc = BeautifulSoup('<html><body><main></main></body></html>', 'lxml')
-    main = doc.main
-    for line in (header.company, header.title, header.location, header.posted):
-        if line:
-            p = doc.new_tag('p')
-            p.string = line
-            main.append(p)
-    heading = doc.new_tag('h2')
-    heading.string = LINKEDIN_JOB_DESCRIPTION_HEADING
-    main.append(heading)
+    doc, main = reading_document_skeleton(header)
     body = BeautifulSoup(MarkdownIt().render(body_markdown), 'lxml')
     for element in list((body.body or body).children):
         main.append(element)
