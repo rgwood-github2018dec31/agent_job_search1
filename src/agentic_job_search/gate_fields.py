@@ -249,10 +249,17 @@ async def ask_field(field_name: str, page_text: str, facts: str, stage_stats: di
     raise RuntimeError(f'{model_for("gate_fields")} {field_name}: every attempt failed: {failures}')
 
 
-def ground(answer: Answer, page_text: str) -> None:
-    '''Verify Source Reference for one answer: a stated value needs quotes, each found in the page.'''
+def ground(answer: Answer, page_text: str, header_workplace: str) -> None:
+    '''Verify Source Reference for one answer: a stated value needs quotes, each found in the page.
+
+    A workplace type given with no quotes stands when it is the one code read from the header: the definition
+    lets the header alone settle it, and the prompt asks for no quotes when the page says nothing (2026-12-31:
+    4 such answers were logged as hallucinations in one run). The header's value is then its quote.'''
     if answer.raw_value == NOT_KNOWN[answer.field]:
         return
+    if (answer.field == 'workplace_type' and not answer.quotes and header_workplace
+            and answer.raw_value.casefold() == header_workplace.casefold()):
+        answer.quotes = [header_workplace]
     answer.quotes_not_found = [q for q in answer.quotes if evidence.find_quote(q, page_text) is None]
     answer.rejected = not answer.quotes or bool(answer.quotes_not_found)
 
@@ -308,7 +315,7 @@ async def ask_gate_fields(candidate: dict, extract: dict, page: JobPage, stage_s
             answers[field_name] = answer
             continue
         answer = result
-        ground(answer, grounding_text)
+        ground(answer, grounding_text, workplace)
         if answer.rejected:
             evidence.count_rejection(CALL_SITE, field_name)
             logger.warning(

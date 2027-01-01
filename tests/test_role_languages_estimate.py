@@ -89,17 +89,46 @@ async def test_a_cited_estimate_is_verified_and_normalised(monkeypatch):
     assert 'Languages the posting requires: english' in prompts[0]
 
 
-async def test_an_estimate_citing_words_not_on_the_page_is_rejected(monkeypatch):
-    _model(monkeypatch, _answer([('english', 1)], ['Our working language is English']))
-    estimate = await _estimate(_extract(), EXADEL_PAGE)
+async def test_an_estimate_citing_words_not_on_the_page_is_rejected(monkeypatch, caplog):
+    prompts = _model(monkeypatch, *[_answer([('english', 1)], ['Our working language is English'])] * 2)
+    with caplog.at_level('INFO', logger=role_languages_estimate.logger.name):
+        estimate = await _estimate(_extract(), EXADEL_PAGE)
+    assert len(prompts) == 2 and 'Citation not found, estimate dropped' in caplog.text
+    assert evidence.rejection_counts() == {(role_languages_estimate.CALL_SITE, 'languages'): 1}, 'counted once per job'
     assert estimate.status == role_languages_estimate.STATUS_REJECTED
     assert estimate.languages == {}
     assert estimate.quotes_not_found == ['Our working language is English']
 
 
 async def test_an_estimate_with_no_quotes_is_rejected(monkeypatch):
-    _model(monkeypatch, _answer([('english', 1)], []))
+    prompts = _model(monkeypatch, *[_answer([('english', 1)], [])] * 2)
     assert (await _estimate(_extract(), EXADEL_PAGE)).status == role_languages_estimate.STATUS_REJECTED
+    assert 'It gave no quotes.' in prompts[1]
+
+
+# Job 4490426681 (Deloitte, 2026-12-31): the sentence as the page has it, and as the model cited it.
+DELOITTE_PAGE = ('Deloitte\nBerlin\n## About the job\n- Darüber hinaus überzeugst du mit deiner ausgeprägten '
+                 'Kommunikationsfähigkeit auf Deutsch und Englisch (mind. C1-Niveau)')
+DELOITTE_REWORDED = 'Du überzeugst mit deiner ausgeprägten Kommunikationsfähigkeit auf Deutsch und Englisch (mind. C1-Niveau)'
+DELOITTE_EXACT = 'überzeugst du mit deiner ausgeprägten Kommunikationsfähigkeit auf Deutsch und Englisch (mind. C1-Niveau)'
+
+
+async def test_a_reworded_quote_is_asked_again_and_then_verified(monkeypatch, caplog):
+    prompts = _model(monkeypatch, _answer([('german', 1)], [DELOITTE_REWORDED, 'Berlin']),
+                     _answer([('german', 0.8), ('english', 0.2)], [DELOITTE_EXACT, 'Berlin']))
+    with caplog.at_level('INFO', logger=role_languages_estimate.logger.name):
+        estimate = await _estimate(_extract(), DELOITTE_PAGE)
+    assert estimate.verified and estimate.languages == {'german': 0.8, 'english': 0.2}
+    assert f'- {DELOITTE_REWORDED}' in prompts[1] and '- Berlin' not in prompts[1], 'only the quote not found is named'
+    assert 'quote not word for word, asking again' in caplog.text
+    assert not [r for r in caplog.records if r.levelname == 'WARNING'] and evidence.rejection_counts() == {}
+
+
+async def test_a_failed_second_call_keeps_the_rejection(monkeypatch, caplog):
+    _model(monkeypatch, _answer([('german', 1)], [DELOITTE_REWORDED]), RuntimeError('server down'))
+    estimate = await _estimate(_extract(), DELOITTE_PAGE)
+    assert estimate.status == role_languages_estimate.STATUS_REJECTED and estimate.languages == {}
+    assert 'server down' in caplog.text
 
 
 async def test_cannot_estimate_is_an_answer(monkeypatch):

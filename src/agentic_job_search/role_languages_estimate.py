@@ -42,7 +42,7 @@ ROLE_LANGUAGES_ESTIMATE_CACHE_PATH = RUN_DIR / 'role_languages_estimate_cache.ya
 CACHE_SCHEMA_VERSION = 1
 
 STATUS_VERIFIED = 'verified'
-STATUS_REJECTED = 'rejected'             # quotes missing or not found: treated as no estimate
+STATUS_REJECTED = 'rejected'             # quotes missing or not found, also when asked again: no estimate
 STATUS_CANNOT_ESTIMATE = 'cannot_estimate'
 STATUS_FAILED = 'failed'                 # every attempt failed; never cached
 
@@ -100,6 +100,19 @@ def question(page_text: str, facts: list[str]) -> str:
             '[] when "can_estimate" is false.')
 
 
+def correction(rejected: 'RoleLanguagesEstimate') -> str:
+    '''What is added to the question when an answer's quotes were missing or not found. The model answers the
+    whole question again, so the new answer is weighed on the words that are really there.'''
+    if rejected.quotes_not_found:
+        problem = 'These quotes are not in the page or the facts word for word:\n' + '\n'.join(
+            f'- {quote}' for quote in rejected.quotes_not_found)
+    else:
+        problem = 'It gave no quotes.'
+    return (f'\n\nYour previous answer was not accepted. {problem}\n'
+            'Answer the whole question again. Copy each quote word for word, in the same word order and starting '
+            'anywhere in the sentence, or leave it out; rest the answer only on the quotes that remain.')
+
+
 @dataclass
 class RoleLanguagesEstimate:
     status: str
@@ -144,13 +157,19 @@ def answer_from(arguments: dict, grounding_text: str) -> RoleLanguagesEstimate:
                                  quotes=quotes, quotes_not_found=not_found, reason=reason)
 
 
-async def _ask(prompt: str, grounding_text: str, stage_stats: dict) -> RoleLanguagesEstimate:
-    '''One answer, asked again on a failed or unreadable reply. Raises when every attempt failed.'''
+async def _ask(prompt: str, grounding_text: str, subject: str, stage_stats: dict) -> RoleLanguagesEstimate:
+    '''One answer, asked again on a failed or unreadable reply, and on quotes that are missing or not found.
+
+    A quote not found is often a real sentence the model reworded (Deloitte 4490426681, 2026-12-31: "Darüber
+    hinaus überzeugst du mit" cited as "Du überzeugst mit"), so the model is told which and answers again.
+    Returns the rejected answer when no later attempt gave a better one; raises when every attempt failed.'''
     failures = []
+    rejected: RoleLanguagesEstimate | None = None
+    asked = prompt
     for attempt in range(1, ROLE_LANGUAGES_ESTIMATE_ATTEMPTS + 1):
         try:
             arguments, reply = await chat_openrouter_tool(
-                prompt, TOOL_NAME, TOOL_DESCRIPTION, SCHEMA, system=SYSTEM,
+                asked, TOOL_NAME, TOOL_DESCRIPTION, SCHEMA, system=SYSTEM,
                 model=model_for('role_languages_estimate'), temperature=ROLE_LANGUAGES_ESTIMATE_TEMPERATURE)
         except UnusableToolCallError as ex:   # already names the call, its metadata and its arguments
             stage_stats['cost'] = stage_stats.get('cost', 0.0) + ex.cost_usd
@@ -166,7 +185,17 @@ async def _ask(prompt: str, grounding_text: str, stage_stats: dict) -> RoleLangu
             failures.append(f'attempt {attempt}: unusable reply ({ex}; {reply.describe()}): {arguments!r}')
             continue
         estimate.model = reply.model
-        return estimate
+        if estimate.status != STATUS_REJECTED:
+            return estimate
+        rejected = estimate
+        if attempt < ROLE_LANGUAGES_ESTIMATE_ATTEMPTS:
+            logger.info(f'Estimate Role Languages ({subject}): '
+                        f"{'quote not word for word' if estimate.quotes_not_found else 'no quotes'}, asking again")
+            asked = prompt + correction(estimate)
+    if rejected is not None:
+        if failures:
+            logger.warning(f'Estimate Role Languages ({subject}): the rejected answer stands, another attempt failed: {failures}')
+        return rejected
     raise RuntimeError(f'{model_for("role_languages_estimate")} {CALL_SITE}: every attempt failed: {failures}')
 
 
@@ -209,7 +238,7 @@ async def estimate_role_languages(candidate: dict, extract: dict, page_text: str
                                                f'{CALL_SITE} page text for {subject}'), facts)
     grounding_text = '\n'.join([page_text, *facts])
     try:
-        estimate = await _ask(prompt, grounding_text, stage_stats)
+        estimate = await _ask(prompt, grounding_text, subject, stage_stats)
     except Exception as ex:
         estimate = RoleLanguagesEstimate(STATUS_FAILED, error=f'{type(ex).__name__}: {ex}')
         logger.warning(f'Estimate Role Languages ({subject}) failed, no estimate: {estimate.error}')
@@ -218,8 +247,8 @@ async def estimate_role_languages(candidate: dict, extract: dict, page_text: str
     if estimate.status == STATUS_REJECTED:
         evidence.count_rejection(CALL_SITE, 'languages')
         logger.warning(
-            f'Hallucination rejected ({CALL_SITE}, {subject}): cited {estimate.quotes!r}; not found in the page '
-            f'({len(page_text)} chars) or the facts: {estimate.quotes_not_found!r} — treated as no estimate')
+            f'Citation not found, estimate dropped ({CALL_SITE}, {subject}): cited {estimate.quotes!r}; not in the page '
+            f'({len(page_text)} chars) or the facts: {estimate.quotes_not_found!r}')
     entry = {'schema': CACHE_SCHEMA_VERSION, **asdict(estimate), 'estimated_on': date.today().isoformat()}
     entry.pop('error')
     cache[key] = entry

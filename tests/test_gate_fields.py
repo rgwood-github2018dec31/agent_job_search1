@@ -281,6 +281,23 @@ async def test_occasional_meetings_are_remote_and_their_passage_is_kept(
     assert extract['occasional_meetings_quote'] == meetings
 
 
+@pytest.mark.parametrize('raw_value, header_workplace, expected', [
+    ('remote', 'remote', 'remote'),   # the header alone settles it
+    ('onsite', 'remote', ''),         # contradicts the header without a passage
+    ('remote', '', ''),               # no header fact to stand on
+])
+async def test_a_workplace_without_quotes_stands_only_on_the_header(
+        monkeypatch, countries, raw_value, header_workplace, expected):
+    replies = _hybrid_replies()
+    replies['workplace_type'] = [_reply(raw_value, [])]
+    _fake_chat(monkeypatch, replies)
+    extract = {}
+    answers = await gate_fields.ask_gate_fields({}, extract, _page(workplace=header_workplace), {})
+    assert extract['workplace_type'] == expected
+    assert answers['workplace_type'].rejected == (expected == '')
+    assert extract['gate_quotes']['workplace_type'] == ([header_workplace] if expected else [])
+
+
 async def test_a_failed_workplace_call_keeps_the_extractor_value(monkeypatch, countries):
     replies = _hybrid_replies()
     replies['workplace_type'] = [RuntimeError('down')] * config.GATE_FIELDS_ATTEMPTS

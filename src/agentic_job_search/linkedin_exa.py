@@ -148,7 +148,7 @@ async def fetch_page(url: str, what: str, stage_stats: dict | None, attempts: in
         error = str(data.get('error') if isinstance(data, dict) else raw)
         not_ready = PAGE_FETCH_RETRYABLE_MARKER in error
         if not_ready and attempt < attempts:
-            logger.info(f'{what}: Exa had no content for {url} (attempt {attempt} of {attempts}), '
+            logger.info(f'{what}: Exa had no content yet (attempt {attempt} of {attempts}), '
                         f'asking again in {PAGE_FETCH_RETRY_DELAY_SECONDS}s')
             await asyncio.sleep(PAGE_FETCH_RETRY_DELAY_SECONDS)
             continue
@@ -338,24 +338,26 @@ async def prefer_english(fetch: ExaFetch, header: HeaderCard, candidate: dict,
     '''The same job page in English when one more fetch returns it so, else the page given.
 
     Exa's language varies from fetch to fetch, and only the English page tells the employment type and
-    a closed posting. An unreachable tool server propagates, as from fetch_page.'''
+    a closed posting. "No content" is asked again like any job page's (until 2026-12-31 it was not, and 5 of
+    18 such pages that run stayed without an English copy). The log line is short; the titles and the whole
+    reply are in the `page_in_another_language` trace step. An unreachable tool server propagates, as from
+    fetch_page.'''
     reference, title_field = candidate_reference(candidate), fetch.reply.get('title')
     try:
-        again = await fetch_page(fetch.url, reference, stage_stats, attempts=1)
+        again = await fetch_page(fetch.url, reference, stage_stats)
         record_fetch(again, prefetched=False)
         header_again, in_english = fetched_job_header(again, candidate)
     except ExaPageError as ex:
         outcome = f'fetching it again failed ({ex})'
-        log_outcome = outcome
+        # Any other failure keeps its full text: the log may hold its only readable copy.
+        log_outcome = (f'Exa had no English copy ({ex.reason})' if isinstance(ex, ExaPageNotReadyError) else outcome)
     else:
         if in_english:
-            logger.info(f'{reference}: page in another language ({title_field!r}); fetched again in English')
+            logger.info(f'{reference}: page not in English, fetched again in English')
             return again, header_again
-        again_title = again.reply.get('title')
-        outcome = f'fetched again, still not in English ({again_title!r})'
-        log_outcome = f"fetched again, still not in English ({'same title' if again_title == title_field else repr(again_title)})"
-    logger.info(f'{reference}: page in another language ({title_field!r}); {log_outcome}. Reading it as it is: '
-                f'company, location and age from the search card, employment type and closed notice unknown')
+        log_outcome = 'fetched again, still not in English'
+        outcome = f"{log_outcome} ({again.reply.get('title')!r})"
+    logger.info(f'{reference}: page not in English, {log_outcome}; employment type and closed notice unknown')
     job_trace.record('page_in_another_language', title=title_field, outcome=outcome)
     return fetch, header
 

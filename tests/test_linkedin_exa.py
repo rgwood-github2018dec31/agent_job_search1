@@ -215,18 +215,36 @@ async def test_a_page_in_another_language_is_read_with_the_cards_facts(fetched_i
     assert page.header.workplace == 'remote' and page.header.posted == ''
     assert page.company_slug == 'acme-data' and 'Minimum 5 years of experience' in page.model_text
     assert fetched_in_turn == [] and stats['cost'] == pytest.approx(2 * 0.0012), 'asked once more for English'
-    title = PAGES_IN_ANOTHER_LANGUAGE[language][0]
-    assert 'still not in English' in caplog.text and '(same title)' in caplog.text
-    assert caplog.text.count(repr(title)) == 1, 'the same title is logged once, not repeated for the refetch'
+    assert 'still not in English' in caplog.text
+    assert PAGES_IN_ANOTHER_LANGUAGE[language][0] not in caplog.text, 'the title is in the Job Trace, not the log'
 
 
-async def test_a_still_foreign_page_with_a_new_title_logs_it(fetched_in_turn, caplog):
-    korean_title = PAGES_IN_ANOTHER_LANGUAGE['korean'][0]
-    fetched_in_turn.extend([page_in_another_language('polish'), page_in_another_language('korean')])
+NO_CONTENT_REPLY = json.dumps({'ok': False, 'error': (
+    "web_fetch failed: ValueError: the fetch did not complete (status='incomplete', "
+    "error='Exa returned no content for this URL.'): " + json.dumps({'id': 'gen-1'}))})
+
+
+async def test_no_content_for_the_english_copy_is_asked_again(fetched_in_turn, monkeypatch):
+    monkeypatch.setattr(lx, 'PAGE_FETCH_RETRY_DELAY_SECONDS', 0)
+    fetched_in_turn.extend([page_in_another_language('polish'), NO_CONTENT_REPLY, reply(JOB_CONTENT)])
+    page = await lx.read_job_page_exa(CANDIDATE)
+    assert page.header.employment_type == 'Full-time' and fetched_in_turn == []
+
+
+async def test_no_english_copy_logs_the_reason_and_traces_the_reply(fetched_in_turn, monkeypatch, caplog):
+    monkeypatch.setattr(lx, 'PAGE_FETCH_RETRY_DELAY_SECONDS', 0)
+    steps = []
+    monkeypatch.setattr(lx.job_trace, 'record', lambda kind, **fields: steps.append((kind, fields)))
+    fetched_in_turn.extend([page_in_another_language('polish')] + [NO_CONTENT_REPLY] * lx.PAGE_FETCH_ATTEMPTS)
     with caplog.at_level('INFO', logger=lx.logger.name):
-        await lx.read_job_page_exa(CANDIDATE)
-    assert 'still not in English' in caplog.text and 'same title' not in caplog.text
-    assert repr(korean_title) in caplog.text
+        page = await lx.read_job_page_exa(CANDIDATE)
+    assert page.header.title == 'Machine Learning Engineer' and fetched_in_turn == []
+    line = next(r.getMessage() for r in caplog.records if 'page not in English' in r.getMessage())
+    assert line == ('linkedin:4484344124: page not in English, Exa had no English copy (Exa returned no content for '
+                    'this URL.); employment type and closed notice unknown')
+    assert 'gen-1' not in caplog.text
+    traced = next(fields for kind, fields in steps if kind == 'page_in_another_language')
+    assert 'gen-1' in traced['outcome'] and traced['title'] == PAGES_IN_ANOTHER_LANGUAGE['polish'][0]
 
 
 async def test_an_english_page_on_the_second_fetch_is_the_one_read(fetched_in_turn):
